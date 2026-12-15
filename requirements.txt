@@ -1,0 +1,11 @@
+streamlit
+feedparser
+requests
+python-dotenv
+numpy
+pandas
+scikit-learn
+sentence-transformers
+# Optionnels (seulement si tu utilises une clé API) :
+# openai
+# anthropic
