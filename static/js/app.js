@@ -102,6 +102,13 @@ function ouvrirEvenement(e) {
 const estUnTheme = q => / (contre|vs\.?) /i.test(q) || !q.includes('?') && q.split(/\s+/).length <= 5 && !/^(qui|que|quoi|quel|quelle|quels|quelles|comment|pourquoi|quand|combien|où|est-ce|c'est|qu['’])/i.test(q);
 const chercher = q => { $('q').value = q; if (!demo && estUnTheme(q)) lireDossier(q); else { allerA('galaxie'); poser(q); } };
 async function poser(q) {
+  if (!etat) { // question posée avant l'arrivée des étoiles : on la garde, et on répond dès que la galaxie est là
+    const attente = ++tour, message = h('p', { className: 'reponse', textContent: 'La galaxie se charge. Ta réponse arrive.' });
+    fiche(h('p', { className: 'meta', textContent: 'Ta question' }), h('h2', { textContent: q }), message);
+    await chargement;
+    if (!etat) message.textContent = "La galaxie n'a pas pu se charger. Recharge la page.";
+    if (!etat || tour !== attente + 1) return; // le chargement compte pour un tour : au-delà, la fiche a été fermée ou remplacée
+  }
   const moi = ++tour;
   $('q').value = q;
   $('q').blur();
@@ -167,6 +174,7 @@ function fermerPage() {
 let sujet = null; // un sujet cherché ou collecté par l'utilisateur
 const cleDe = a => cleSujet(a.topic);
 function filtrer() {
+  if (!etat) return;
   const actifs = etat.articles.filter(a => (!theme || a.category === theme) && (!jour || a.day === jour) && (!sujet || cleDe(a) === sujet));
   galaxie.allumer(theme || jour || sujet ? actifs.map(a => a.id) : null);
   $('themes').classList.toggle('filtre', !!(theme || sujet));
