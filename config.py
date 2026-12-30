@@ -24,7 +24,7 @@ EMBEDDING_MODEL = os.getenv(
 CATEGORIES = ["Technologie", "Économie", "Politique", "Science", "Société", "Culture", "Sport"]
 
 # Similarité cosinus minimale pour dire que deux articles parlent du même événement
-SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.55"))
+SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.42"))
 
 MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "30"))
 PORT = int(os.getenv("PORT", "8000"))

@@ -5,17 +5,45 @@
 3. Le LLM répond uniquement à partir des passages retrouvés et les cite [1], [2]...
 """
 import re
+import unicodedata
 from collections import Counter
 
 import numpy as np
 
 from src import llm, memoire
 from src.embeddings import VIDES, embed
+from src.evaluation import _sentences
+
+
+# Mots des questions qui n'aident pas à chercher
+QUESTION = set("quoi quel quelle quels quelles comment pourquoi quand combien où est-ce dit dire disent passe parle "
+               "parler nouvelles nouvelle neuf actualité actualités actualite actualites infos info news sujet presse "
+               "article articles sait savoir donne donner moi peux peut tu veux je il y sur aujourd hui dernières "
+               "dernieres derniers récentes été etre être avoir fait faire".split())
+
+
+def sans_accents(texte: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texte.lower()) if not unicodedata.combining(c))
 
 
 def mots(texte: str) -> list[str]:
-    """Mots importants, coupés à 6 lettres pour rapprocher « régulation » et « réguler »."""
-    return [m[:6] for m in re.findall(r"\w+", texte.lower()) if m not in VIDES and len(m) > 1]
+    """Mots importants, sans accents, coupés à 6 lettres pour rapprocher « régulation » et « réguler »."""
+    return [sans_accents(m)[:6] for m in re.findall(r"\w+", texte.lower()) if m not in VIDES and len(m) > 1]
+
+
+def mots_cles(question: str) -> str:
+    """La question réduite à ses mots utiles, pour interroger les flux de presse."""
+    gardes = [m for m in re.findall(r"[\w-]+", re.sub(r"\b(?:\w{1,2}|qu)['’]|-t-(?:il|elle|on)\b|-(?:il|elle|on|ils|elles|tu|ce|moi)\b", " ", question))
+              if m.lower() not in VIDES | QUESTION and len(m) > 1]
+    return " ".join(gardes) or question.strip()
+
+
+def deja_couvert(question: str) -> bool:
+    """Vrai si au moins deux vrais articles en mémoire contiennent tous les mots utiles de la question."""
+    cles = set(mots(mots_cles(question)))
+    vrais = [a for a in memoire.articles() if not a["link"].startswith("https://example.com/")]
+    pleins = sum(cles <= set(mots(f"{a['category']} {a['title']} {a['summary']} {a['content']}")) for a in vrais)
+    return bool(cles) and pleins >= 2
 
 
 def bm25(question: str, textes: list[str], k1: float = 1.5, b: float = 0.75) -> np.ndarray:
@@ -43,10 +71,14 @@ def chercher(question: str, k: int = 5) -> list[dict]:
     if not passages:
         return []
     arts = {a["id"]: a for a in memoire.articles()}
-    textes = [f"{arts[p['article_id']]['title']}. {p['texte']}" for p in passages]
+    # Le thème fait partie du texte cherché : la question « Sport » trouve ainsi les articles de sport
+    textes = ["{category}. {title}. ".format(**arts[p["article_id"]]) + p["texte"] for p in passages]
     lexical = bm25(question, textes)
     semantique = vecteurs @ embed([question])[0]
     rrf = 1 / (60 + _rangs(lexical)) + 1 / (60 + _rangs(semantique))
+    # Si la question est juste le nom d'un thème, les articles de ce thème passent devant
+    cles = set(mots(mots_cles(question)))
+    rrf += np.array([cles == set(mots(arts[p["article_id"]]["category"])) for p in passages], dtype=float)
     resultats, vus = [], set()
     for i in np.argsort(-rrf):
         a = arts[passages[i]["article_id"]]
@@ -63,13 +95,35 @@ def chercher(question: str, k: int = 5) -> list[dict]:
 
 def reponse_extractive(question: str, sources: list[dict]) -> str:
     """Sans LLM : on recopie les 3 phrases des sources les plus proches de la question."""
-    phrases = [(p.strip(), i) for i, s in enumerate(sources, 1)
-               for p in re.split(r"(?<=[.!?])\s+", s["passage"].removeprefix(f"{s['title']}. ")) if p.strip()]
+    # Un article sans résumé est représenté par son titre
+    corps = [s["passage"].removeprefix(f"{s['title']}. ").strip() or s["title"] for s in sources]
+    phrases = [(p.strip(), i) for i, t in enumerate(corps, 1) for p in re.split(r"(?<=[.!?])\s+", t) if p.strip()]
     scores = bm25(question, [p for p, _ in phrases])
     meilleures = [i for i in np.argsort(-scores, kind="stable")[:3] if scores[i] > 0.35 * scores.max()]
-    if not meilleures:
-        return "Je n'ai pas trouvé de phrase qui réponde. Voici les articles les plus proches."
+    if not meilleures:  # la question est un thème, pas une phrase : un aperçu des trois premiers articles
+        return " ".join(f"{(_sentences(t) or [t])[0]} [{i}]" for i, t in enumerate(corps[:3], 1))
     return " ".join(f"{phrases[i][0]} [{phrases[i][1]}]" for i in sorted(meilleures, key=lambda i: phrases[i][1]))
+
+
+def repondre_a_tout(question: str, collecter):
+    """N'importe quel sujet : s'il n'est pas déjà en mémoire, on va d'abord chercher de vrais articles."""
+    if not deja_couvert(question):
+        sujet, erreur = mots_cles(question), None
+        yield {"type": "etape", "texte": f"Recherche de vrais articles sur « {sujet} »"}
+        # Si la recherche complète ne donne rien, on réessaie avec le mot le plus long
+        for essai in dict.fromkeys([sujet, max(sujet.split(), key=len)]):
+            try:
+                for t in collecter(essai, rapide=True):
+                    yield {"type": "etape", "texte": t}
+                erreur = None
+                break
+            except RuntimeError as e:
+                erreur = str(e)
+        if erreur:
+            yield {"type": "alerte", "texte": erreur}
+        else:
+            yield {"type": "galaxie"}  # l'interface recharge la carte avec les nouvelles étoiles
+    yield from repondre(question)
 
 
 def repondre(question: str, k: int = 5):

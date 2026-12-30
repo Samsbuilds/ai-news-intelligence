@@ -24,7 +24,8 @@ def _bing(sujet: str) -> str:
 
 
 def _google(sujet: str) -> str:
-    return f"https://news.google.com/rss/search?q={quote(sujet)}&hl=fr&gl=FR&ceid=FR:fr"
+    # when:30d : seulement les 30 derniers jours
+    return f"https://news.google.com/rss/search?q={quote(sujet + ' when:30d')}&hl=fr&gl=FR&ceid=FR:fr"
 
 
 def _lien_direct(lien: str) -> str:
@@ -70,21 +71,32 @@ def texte_complet(article: dict) -> str:
         return ""
 
 
-def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print) -> list[dict]:
+def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print, rapide: bool = False) -> list[dict]:
     """Articles du sujet, sans doublons, avec leur texte complet quand il est accessible."""
     mots = [m.lower() for m in sujet.split() if len(m) > 2]
     trouves, en_panne = [], 0
-    flux = [(_bing(sujet), False), (_google(sujet), False)] + [(u, True) for u in config.FLUX]
-    for url, filtrer in flux:
+    flux = [(_bing(sujet), False), (_google(sujet), False)]
+    if not rapide:
+        flux += [(u, True) for u in config.FLUX]
+
+    def lire(url):
         try:
-            lot = fetch_feed(url, limit)
+            return fetch_feed(url, limit)
         except Exception:
+            return None
+
+    with ThreadPoolExecutor(8) as pool:
+        lots = list(pool.map(lire, [u for u, _ in flux]))
+    for (url, filtrer), lot in zip(flux, lots):
+        if lot is None:
             en_panne += 1
             log(f"Flux inaccessible : {urlparse(url).netloc}")
             continue
         if filtrer:
             lot = [a for a in lot if any(m in f"{a['title']} {a['summary']}".lower() for m in mots)]
         trouves += lot
+    if len(trouves) < 4 and en_panne < len(flux):  # sujet rare : on accepte aussi les articles plus anciens
+        trouves += lire(_google(sujet).replace(quote(" when:30d"), "")) or []
     if en_panne == len(flux):
         raise RuntimeError("Aucun flux n'est accessible. Vérifie ta connexion Internet.")
     vus, uniques = set(), []

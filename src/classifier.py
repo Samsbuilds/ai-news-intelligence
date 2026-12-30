@@ -2,7 +2,7 @@
 import re
 import config
 from src import llm
-from src.embeddings import article_text  # titre + chapeau
+from src.embeddings import article_text, embed, is_fallback  # titre + chapeau
 
 # Mots-clés utilisés seulement en mode sans LLM (repli simple)
 KEYWORDS = {
@@ -17,7 +17,7 @@ KEYWORDS = {
     "Société": ["éducation", "écoles?", "lycées?", "élèves", "santé", "citoyens", "salariés", "habitants",
                 "inondations?", "secours", "hôpita\\w*", "familles"],
     "Culture": ["films?", "musique", "livres?", "romans?", "littéraires?", "artistes?", "festival", "écrivains?"],
-    "Sport": ["matchs?", "football", "jeux olympiques", "équipes?", "championnat", "supporters", "arbitrage"],
+    "Sport": ["matchs?", "football", "jeux olympiques", "équipes?", "championnat", "supporters", "arbitrage", "tennis", "tournois?"],
 }
 
 
@@ -28,6 +28,25 @@ def _classify_with_llm(articles: list[dict]) -> list[str]:
               'Format : {"0": "Technologie", "1": "Économie", ...}')
     result = llm.ask_json(prompt)
     return [result.get(str(a["id"]), "Société") for a in articles]
+
+
+# Sans LLM : chaque thème est décrit par des phrases, et l'article va au thème le plus proche par le sens
+DESCRIPTIONS = {
+    "Technologie": ["informatique, logiciels, internet et smartphones", "intelligence artificielle et robots", "cybersécurité et piratage"],
+    "Économie": ["économie, entreprises et marchés financiers", "emploi, salaires, prix et inflation", "industrie, usines, énergie et commerce"],
+    "Politique": ["gouvernement, lois et élections", "diplomatie, relations entre pays et conflits", "président, ministres et parlement"],
+    "Science": ["recherche scientifique et découvertes", "espace, planètes et astronomie", "médecine, maladies et climat"],
+    "Société": ["école, éducation et vie quotidienne", "faits divers, police, justice et accidents", "météo, catastrophes naturelles et secours"],
+    "Culture": ["cinéma, films et séries", "musique, concerts et célébrités", "livres, art et cuisine"],
+    "Sport": ["football, matchs et championnats", "tennis, cyclisme et jeux olympiques", "joueurs, entraîneurs et clubs sportifs"],
+}
+
+
+def _classify_with_embeddings(articles: list[dict]) -> list[str]:
+    noms = [c for c, d in DESCRIPTIONS.items() for _ in d]
+    themes = embed([d for ds in DESCRIPTIONS.values() for d in ds])
+    sim = embed([article_text(a) for a in articles]) @ themes.T
+    return [noms[i] for i in sim.argmax(axis=1)]
 
 
 def _classify_with_keywords(articles: list[dict]) -> list[str]:
@@ -50,7 +69,7 @@ def classify(articles: list[dict], use_llm: bool = True) -> list[dict]:
         except Exception as e:
             print(f"[classifier] repli mots-clés : {e}")
     if labels is None:
-        labels = _classify_with_keywords(articles)
+        labels = _classify_with_keywords(articles) if is_fallback() else _classify_with_embeddings(articles)
     for a, label in zip(articles, labels):
         a["category"] = label if label in config.CATEGORIES else "Société"
     return articles

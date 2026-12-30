@@ -1,16 +1,29 @@
-// Accès aux données : le serveur Python s'il répond, sinon la démonstration embarquée.
+// Accès aux données. Trois situations :
+// 1. le serveur Python répond (projet lancé sur un PC) ;
+// 2. page en ligne avec Claude : vrais articles trouvés sur le web (enligne.js) ;
+// 3. page en ligne sans Claude : seulement les articles d'exemple.
+import { calculer, mots } from './carte.js';
+import { brancher, branche, lireMemoire, chercherSurLeWeb, repondreAvecClaude, preparerJournal, estFictif } from './enligne.js';
+import { pause } from './outils.js';
+
 export let demo = false;
-let etatDemo = null;
+let etat = null, pret = null;
 
 export async function lireEtat() {
-  try {
-    const r = await fetch('api/etat');
-    if (r.ok && r.headers.get('content-type')?.includes('json')) return await r.json();
-  } catch { /* pas de serveur : on passe à la démonstration */ }
-  const r = await fetch('demo/etat.json');
-  if (!r.ok) throw new Error('Données introuvables');
-  demo = true;
-  return etatDemo = await r.json();
+  if (!demo) {
+    try {
+      const r = await fetch('api/etat');
+      if (r.ok && r.headers.get('content-type')?.includes('json')) return await r.json();
+    } catch { /* pas de serveur */ }
+    demo = true;
+    pret = brancher();
+    const vrais = lireMemoire();
+    const r = await fetch('demo/etat.json');
+    if (!r.ok) throw new Error('Données introuvables');
+    etat = await r.json();
+    if (vrais.length) etat = { ...etat, ...calculer(vrais), redaction: null };
+  }
+  return etat;
 }
 
 // Lit un flux d'événements envoyé par le serveur (Server-Sent Events)
@@ -34,13 +47,17 @@ async function* flux(url) {
 }
 
 export const collecter = (sujet, exemple) => flux(`api/collecte?sujet=${encodeURIComponent(sujet)}&demo=${exemple}`);
-export const demander = q => (demo ? demanderDemo(q) : flux(`api/question?q=${encodeURIComponent(q)}`));
+export const demander = q => (demo ? demanderEnLigne(q) : flux(`api/question?q=${encodeURIComponent(q)}`));
+export const rediger = () => (demo ? redigerEnLigne() : flux('api/redaction'));
 
-// --- Démonstration sans serveur : recherche BM25 et réponse par extraits, dans le navigateur ---
-const VIDES = new Set(('le la les un une des de du et ou à au aux en dans sur pour par avec est sont a ont qui que '
-  + 'ce cette ces son sa ses leur leurs il elle ils elles on se ne pas plus d l s n qu c').split(' '));
-const mots = t => (t.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter(m => !VIDES.has(m) && m.length > 1).map(m => m.slice(0, 6));
+async function* redigerEnLigne() {
+  await pret;
+  if (branche() && !estFictif(etat)) yield* preparerJournal(etat, (q, k) => chercher(q, k).map(x => x[0]));
+  else if (etat.redaction) yield* etat.redaction;
+  else throw new Error('Claude est nécessaire pour préparer le journal avec de vrais articles.');
+}
 
+// ---------- Recherche BM25 dans les articles de la page ----------
 function bm25(question, textes) {
   const docs = textes.map(mots), moyenne = docs.reduce((s, d) => s + d.length, 0) / docs.length || 1;
   const scores = docs.map(() => 0);
@@ -52,19 +69,32 @@ function bm25(question, textes) {
   return scores;
 }
 const meilleurs = (scores, k) => scores.map((s, i) => [s, i]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, k);
-const pause = ms => new Promise(r => setTimeout(r, ms));
+const texteDe = a => `${a.category}. ${a.topic || ''}. ${a.title}. ${a.summary} ${a.content || ''}`;
+const chercher = (q, k) => meilleurs(bm25(q, etat.articles.map(texteDe)), k).map(([s, i]) => [etat.articles[i], s]);
 
-async function* demanderDemo(q) {
-  const arts = etatDemo.articles;
-  const top = meilleurs(bm25(q, arts.map(a => `${a.title}. ${a.summary} ${a.content}`)), 5);
-  const sources = top.map(([s, i]) => ({ ...arts[i], bm25: Math.round(s * 100) / 100 }));
+const OUTILS = new Set(mots('quoi quel quelle quels quelles comment pourquoi quand combien dit passe parle nouvelles neuf actualité actualités infos info news sujet presse article sait savoir donne moi peux tu je sur aujourd hui été être avoir fait'));
+
+async function* demanderEnLigne(q) {
+  await pret;
+  if (branche()) {
+    const cles = [...new Set(mots(q))].filter(m => !OUTILS.has(m));
+    const pleins = estFictif(etat) ? [] : etat.articles.filter(a => { const t = new Set(mots(texteDe(a))); return cles.length && cles.every(m => t.has(m)); });
+    if (pleins.length >= 2) { yield* repondreAvecClaude(q, chercher(q, 6).map(x => x[0])); return; }
+    for await (const e of chercherSurLeWeb(q, etat)) {
+      if (e.type === 'galaxie') etat = e.etat;
+      yield e;
+    }
+    return;
+  }
+  const sources = chercher(q, 5).map(x => x[0]);
+  if (!sources.length) { yield { type: 'vide' }; return; }
   yield { type: 'sources', sources };
-  const phrases = sources.flatMap((s, i) => `${s.summary} ${s.content}`.split(/(?<=[.!?])\s+/).filter(Boolean).map(p => [p, i + 1]));
+  const phrases = sources.flatMap((s, i) => `${s.summary} ${s.content || ''}`.split(/(?<=[.!?])\s+/).filter(Boolean).map(p => [p, i + 1]));
   const notes = bm25(q, phrases.map(p => p[0])), seuil = Math.max(...notes, 0) * 0.35;
-  const choix = phrases.length ? meilleurs(notes.map(n => (n > seuil ? n : 0)), 3).map(x => phrases[x[1]]).sort((a, b) => a[1] - b[1]) : [];
-  const texte = choix.length ? choix.map(([p, i]) => `${p} [${i}]`).join(' ')
-    : "Je n'ai rien trouvé là-dessus dans les articles d'exemple. Essaie avec d'autres mots.";
-  await pause(900);
-  for (const m of texte.split(/(?<=\s)/)) { yield { type: 'texte', texte: m }; await pause(28); }
-  yield { type: 'fin', mode: 'extraits, sans LLM' };
+  const choix = meilleurs(notes.map(n => (n > seuil ? n : 0)), 3).map(x => phrases[x[1]]).sort((a, b) => a[1] - b[1]);
+  // La question est un thème, pas une phrase : un aperçu des trois premiers articles
+  if (!choix.length) sources.slice(0, 3).forEach((s, i) => choix.push([s.summary.split(/(?<=[.!?])\s+/)[0] || s.title, i + 1]));
+  await pause(600);
+  for (const m of choix.map(([p, i]) => `${p} [${i}]`).join(' ').split(/(?<=\s)/)) { yield { type: 'texte', texte: m }; await pause(24); }
+  yield { type: 'fin', mode: "extraits des articles d'exemple, sans IA" };
 }

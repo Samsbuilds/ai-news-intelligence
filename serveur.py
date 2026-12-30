@@ -1,5 +1,6 @@
 """Serveur web du projet.  Lancement : python serveur.py  puis http://localhost:8000"""
 import json
+import mimetypes
 import sys
 import threading
 import webbrowser
@@ -9,7 +10,10 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 import config
-from src import pipeline, rag
+from src import agents, pipeline, rag
+
+# Sur certains Windows, .js est déclaré « texte » et le navigateur refuse alors les modules
+mimetypes.add_type("text/javascript", ".js")
 
 app = FastAPI(title="AI News Intelligence")
 
@@ -33,12 +37,17 @@ def etat():
 
 @app.get("/api/question")
 def question(q: str):
-    return flux(rag.repondre(q[:500]))
+    return flux(rag.repondre_a_tout(q[:500], pipeline.collecter))
 
 
 @app.get("/api/collecte")
 def collecte(sujet: str = "", demo: bool = False):
     return flux({"type": "etape", "texte": t} for t in pipeline.collecter(sujet[:100], demo))
+
+
+@app.get("/api/redaction")
+def redaction():
+    return flux(agents.preparer_journal())
 
 
 app.mount("/", StaticFiles(directory=config.STATIC_DIR, html=True))

@@ -382,5 +382,37 @@
   "source": "Horizon Info",
   "link": "https://example.com/12-4",
   "published": "2026-12-19"
+ },
+ {
+  "title": "Tennis : une joueuse de 17 ans remporte son premier grand tournoi",
+  "summary": "À 17 ans, la joueuse a gagné la finale du tournoi de tennis en trois sets.",
+  "content": "La finale a duré 2 heures 48. Elle devient la plus jeune gagnante du tournoi depuis vingt ans.",
+  "source": "La Gazette",
+  "link": "https://example.com/13-1",
+  "published": "2026-12-18"
+ },
+ {
+  "title": "Finale de tennis : 14 000 spectateurs pour un match fou",
+  "summary": "La finale du tournoi de tennis a réuni 14 000 spectateurs malgré la pluie.",
+  "content": "La jeune joueuse a sauvé quatre balles de match avant de gagner.",
+  "source": "Le Méridien",
+  "link": "https://example.com/13-2",
+  "published": "2026-12-18"
+ },
+ {
+  "title": "Tennis : comment l'analyse vidéo a préparé la victoire",
+  "summary": "L'équipe de la joueuse de tennis a étudié 300 matchs avec un logiciel d'analyse vidéo.",
+  "content": "Le logiciel a montré que son adversaire servait souvent à droite dans les moments importants.",
+  "source": "L'Écho du Soir",
+  "link": "https://example.com/13-3",
+  "published": "2026-12-18"
+ },
+ {
+  "title": "Après sa victoire au tournoi, la joueuse de tennis veut finir le lycée",
+  "summary": "La gagnante du tournoi de tennis passera son baccalauréat en juin.",
+  "content": "Son entraîneur prévoit seulement six tournois de tennis avant l'été.",
+  "source": "Horizon Info",
+  "link": "https://example.com/13-4",
+  "published": "2026-12-18"
  }
 ]

@@ -2,8 +2,8 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<title>Galaxie des actualités</title>
-<meta name="claude:search" content="Galaxie 3D des actualités : chaque étoile est un article de presse, et les articles de sens proche se regroupent. On tourne autour, on touche une étoile pour lire l'article, on pose une question et les étoiles qui servent à répondre s'allument. Fond noir, étoiles colorées par thème, fiches façon coupure de journal.">
+<title>AI News Intelligence</title>
+<meta name="claude:search" content="Salle de rédaction IA en trois pages : Galaxie, Rédaction, Labo. Galaxie 3D des actualités : chaque étoile est un article de presse, et les articles de sens proche se regroupent. On tourne autour, on touche une étoile pour lire l'article, on pose une question et les étoiles qui servent à répondre s'allument. Fond noir, étoiles colorées par thème, fiches façon coupure de journal. Rédaction : quatre agents préparent un journal, lu à deux voix. Labo : tokens, embeddings, RoPE, attention, température, top-p et LoRA avec un mini-Transformer.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:,">
@@ -16,6 +16,11 @@
   <h1>AI News Intelligence</h1>
   <p id="resume">Chargement de la galaxie</p>
 </header>
+<nav id="menu" aria-label="Pages">
+  <a href="#galaxie">Galaxie</a>
+  <a href="#redaction">Rédaction</a>
+  <a href="#labo">Labo</a>
+</nav>
 
 <nav id="themes" aria-label="Filtrer par thème"></nav>
 
@@ -27,11 +32,35 @@
 <footer>
   <div id="suggestions"></div>
   <form id="question">
-    <input id="q" autocomplete="off" placeholder="Pose une question à l'actualité" aria-label="Ta question">
-    <button>Demander</button>
+    <input id="q" autocomplete="off" placeholder="Un sujet ou une question" aria-label="Ta question">
+    <button>Chercher</button>
   </form>
   <div id="jours" role="group" aria-label="Choisir un jour"></div>
 </footer>
+
+<main id="redaction" data-etat="accueil">
+  <section class="accueil">
+    <h2>Quatre agents préparent ton journal</h2>
+    <p>Ils cherchent dans la galaxie, écrivent, se contrôlent et se corrigent devant toi.</p>
+    <button id="lancerRedaction" class="plein">Préparer le journal</button>
+  </section>
+  <section class="travail">
+    <ol id="equipe"></ol>
+    <div id="fil" aria-live="polite"></div>
+    <p id="modeRedaction"></p>
+    <button id="passer">Aller plus vite</button>
+  </section>
+  <section class="papier travail" id="copie">
+    <h2 id="titreSujet"></h2>
+    <p id="feuille"></p>
+  </section>
+  <section class="papier" id="journal">
+    <div id="une"></div>
+    <button id="relancer">Refaire le journal</button>
+  </section>
+</main>
+
+<main id="labo"></main>
 
 <dialog id="collecte">
   <form method="dialog" id="formCollecte">

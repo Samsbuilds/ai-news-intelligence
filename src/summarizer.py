@@ -28,8 +28,31 @@ def summarize_cluster(cluster: list[dict], use_llm: bool = True) -> dict:
     return {"title": cluster[0]["title"], "summary": " ".join(sentences)}
 
 
-def _numbers(text: str) -> set[str]:
-    return set(re.findall(r"\d+(?:[.,]\d+)?", text))
+CHIFFRE = re.compile(r"(\d+(?:[ \u202f]\d{3})*(?:,\d+)?)\s*(%|millions?|milliards?)?\s*(?:d'|de |des |du )?\s*([a-zàâçéèêîôû-]{3,})")
+
+
+def chiffres(texte: str) -> list[tuple[str, str, str]]:
+    """Chiffres du texte avec leur unité : « 35 millions d'euros » donne ("millions euros", "35", extrait)."""
+    trouves = []
+    for m in CHIFFRE.finditer(texte):
+        unite = f"{(m[2] or '').rstrip('s')} {m[3].rstrip('s')}".strip()
+        trouves.append((unite, m[1].replace("\u202f", " "), m[0].strip()))
+    return trouves
+
+
+def chiffres_opposes(cluster: list[dict]) -> list[dict]:
+    """Même unité, valeurs différentes, dans deux journaux différents : un désaccord possible."""
+    vus, opposes = {}, []
+    for a in cluster:
+        for unite, valeur, extrait in chiffres(f"{a.get('summary', '')} {a.get('content', '')}"):
+            for autre_valeur, autre_extrait, b in vus.get(unite, []):
+                if autre_valeur != valeur and b["source"] != a["source"]:
+                    opposes.append({"unite": unite, "a": b, "extrait_a": autre_extrait, "b": a, "extrait_b": extrait})
+            vus.setdefault(unite, []).append((valeur, extrait, a))
+    uniques = {}
+    for o in opposes:
+        uniques.setdefault(o["unite"], o)
+    return list(uniques.values())
 
 
 def find_divergences(cluster: list[dict], use_llm: bool = True) -> list[str]:
@@ -46,15 +69,6 @@ def find_divergences(cluster: list[dict], use_llm: bool = True) -> list[str]:
             return llm.ask_json(prompt).get("divergences", [])
         except Exception as e:
             print(f"[summarizer] repli divergences : {e}")
-    # Repli sans LLM : on compare les chiffres cités par chaque source
-    divergences = []
-    for i, a in enumerate(cluster):
-        for b in cluster[i + 1:]:
-            na = _numbers(a["title"] + " " + a.get("summary", ""))
-            nb = _numbers(b["title"] + " " + b.get("summary", ""))
-            only_a, only_b = na - nb, nb - na
-            if na and nb and only_a and only_b:
-                divergences.append(
-                    f"Chiffres différents : {a['source']} cite {', '.join(sorted(only_a))} "
-                    f"alors que {b['source']} cite {', '.join(sorted(only_b))}.")
-    return divergences
+    # Repli sans LLM : on compare les chiffres de même unité
+    return [f"{o['a']['source']} écrit « {o['extrait_a']} », {o['b']['source']} écrit « {o['extrait_b']} »."
+            for o in chiffres_opposes(cluster)]

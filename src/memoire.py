@@ -88,6 +88,13 @@ def passages() -> tuple[list[dict], np.ndarray]:
     return lignes, np.stack([np.frombuffer(p.pop("vecteur"), dtype=np.float32) for p in lignes])
 
 
+def oublier_les_exemples():
+    """Retire les articles fictifs : ils ne doivent jamais se mélanger aux vrais."""
+    with _verrou, _db() as db:
+        db.execute("DELETE FROM passages WHERE article_id IN (SELECT id FROM articles WHERE link LIKE 'https://example.com/%')")
+        db.execute("DELETE FROM articles WHERE link LIKE 'https://example.com/%'")
+
+
 def vider():
     with _verrou, _db() as db:
         db.execute("DELETE FROM articles")

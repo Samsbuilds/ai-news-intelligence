@@ -4,18 +4,23 @@ from collections import Counter
 
 import numpy as np
 
+import config
+
 from src import carte, classifier, clustering, collector, embeddings, llm, memoire, sentiment, summarizer
 
 _verrou = threading.Lock()
 _cache = None
 
 
-def collecter(sujet: str, demo: bool = False):
-    """Générateur : annonce chaque étape (affichée en direct dans l'interface)."""
+def collecter(sujet: str, demo: bool = False, rapide: bool = False):
+    """Générateur : annonce chaque étape (affichée en direct dans l'interface).
+
+    rapide : pour répondre à une question. Moins d'articles, et des règles simples au lieu du LLM."""
     global _cache
     journal = []
     yield "Lecture des flux de presse" if not demo else "Chargement de l'édition de démonstration"
-    articles = collector.load_sample() if demo else collector.collect(sujet, log=journal.append)
+    articles = collector.load_sample() if demo else collector.collect(
+        sujet, limit=16 if rapide else config.MAX_ARTICLES, log=journal.append, rapide=rapide)
     yield from journal
     if not articles:
         raise RuntimeError("Aucun article trouvé pour ce sujet.")
@@ -23,12 +28,14 @@ def collecter(sujet: str, demo: bool = False):
     yield f"{len(articles)} articles trouvés, dont {complets} avec le texte complet"
     for i, a in enumerate(articles):
         a["id"] = i
-    avec_llm = llm.is_available()
+    avec_llm = not rapide and llm.is_available()
     yield "Classement par thème"
     classifier.classify(articles, avec_llm)
     yield "Mesure du ton de chaque article"
     sentiment.analyze(articles, avec_llm)
     yield "Calcul des vecteurs et mise en mémoire"
+    if not demo:
+        memoire.oublier_les_exemples()
     nouveaux = memoire.ajouter(articles)
     _cache = None
     yield f"{nouveaux} nouveaux articles en mémoire"

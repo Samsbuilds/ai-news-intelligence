@@ -27,6 +27,7 @@ export class Galaxie {
     });
     this.controles.addEventListener('start', () => { this.vol = null; this.repos = performance.now() + 9000; });
     this.halo = this._textureHalo();
+    this.halo2 = this._textureHalo(1); // grain de poussière rond et net
     this.monde = new THREE.Group();
     this.scene.add(this.monde);
     this._poussiere();
@@ -57,12 +58,12 @@ export class Galaxie {
     if (!this.vol && !this.articles.length) this.camera.position.set(0, this.distance * 0.7, this.distance * 1.5);
   }
 
-  _textureHalo() {
+  _textureHalo(coeur = 0.55) {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
-    g.addColorStop(0, 'rgba(255,255,255,.55)');
-    g.addColorStop(0.35, 'rgba(255,255,255,.17)');
+    g.addColorStop(0, `rgba(255,255,255,${coeur})`);
+    g.addColorStop(0.35, `rgba(255,255,255,${coeur === 1 ? 0.8 : 0.17})`);
     g.addColorStop(1, 'rgba(255,255,255,0)');
     x.fillStyle = g;
     x.fillRect(0, 0, 128, 128);
@@ -90,9 +91,10 @@ export class Galaxie {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     this.decor = new THREE.Points(g, new THREE.PointsMaterial({
-      size: 1.7, sizeAttenuation: false, vertexColors: true, transparent: true,
+      size: 2.6, sizeAttenuation: false, map: this.halo2, opacity: 0.8, vertexColors: true, transparent: true,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
+    this.decor.material.size *= this.rendu.getPixelRatio();
     this.scene.add(this.decor);
   }
 
@@ -132,7 +134,7 @@ export class Galaxie {
         varying vec3 vT; varying float vF;
         void main(){
           vec2 u = gl_PointCoord * 2. - 1.; float d = length(u);
-          float coeur = smoothstep(.17, .07, d), halo = pow(max(1. - d, 0.), 3.) * .75;
+          float coeur = smoothstep(.2, .08, d), halo = pow(max(1. - d, 0.), 3.) * .75;
           // Aigrettes de lumière, plus longues quand l'étoile est allumée
           vec2 a = abs(u);
           float croix = (smoothstep(.028, .0, a.x) + smoothstep(.028, .0, a.y)) * pow(max(1. - d, 0.), 2.) * (.25 + max(vF - 1., 0.) * .8);
@@ -152,7 +154,18 @@ export class Galaxie {
       const centre = idx.reduce((s, i) => s.add(this.cible[i]), new THREE.Vector3()).divideScalar(idx.length);
       e.centre = centre;
       if (idx.length < 2) continue;
-      for (let i = 0; i < idx.length; i++) for (let j = i + 1; j < idx.length; j++) this.liens.push([idx[i], idx[j]]);
+      // Tracé de constellation : l'arbre le plus court qui relie toutes les étoiles de l'événement
+      const relies = [idx[0]], libres = new Set(idx.slice(1));
+      while (libres.size) {
+        let mieux = [Infinity];
+        for (const i of relies) for (const j of libres) {
+          const d = this.cible[i].distanceTo(this.cible[j]);
+          if (d < mieux[0]) mieux = [d, i, j];
+        }
+        this.liens.push(mieux.slice(1));
+        relies.push(mieux[2]);
+        libres.delete(mieux[2]);
+      }
       const etendue = Math.max(...idx.map(i => this.cible[i].distanceTo(centre)));
       const m = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.halo, color: couleur(e.categorie), transparent: true, opacity: 0,
@@ -174,7 +187,7 @@ export class Galaxie {
     gl.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.liens.length * 6), 3));
     gl.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.liens.length * 6), 3));
     const traits = new THREE.LineSegments(gl, new THREE.LineBasicMaterial({
-      vertexColors: true, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false,
+      vertexColors: true, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     traits.frustumCulled = false;
     this.monde.add(traits);
@@ -216,11 +229,12 @@ export class Galaxie {
 
   vue() { this._voler(new THREE.Vector3(), this.distance, false); }
 
-  approcher(ids, minimum = 34) {
+  approcher(ids, minimum = 34, fiche = true) {
     const pts = ids.map(id => this.cible[this.parId.get(id)]).filter(Boolean);
     if (!pts.length) return;
     const c = pts.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(pts.length);
-    this._voler(c, Math.max(minimum, Math.max(...pts.map(p => p.distanceTo(c))) * 2.9) * (this.camera.aspect < 1 ? 1.7 : 1));
+    this._voler(c, Math.max(minimum, Math.max(...pts.map(p => p.distanceTo(c))) * 2.9) * (this.camera.aspect < 1 ? 1.7 : 1), fiche);
+    this.repos = performance.now() + 1e9;
   }
 
   // L'étoile de la question, reliée aux articles qui servent à répondre
@@ -249,6 +263,7 @@ export class Galaxie {
   }
 
   _image(t) {
+    if (this.enPause) return;
     const maintenant = performance.now();
     if (this.vol) {
       const v = this.vol, k = Math.min((maintenant - v.t0) / v.duree, 1), e = k * k * (3 - 2 * k);
@@ -277,12 +292,12 @@ export class Galaxie {
       this.place[i].set(
         (c.x * Math.cos(tour) - c.z * Math.sin(tour)) * k, c.y * k, (c.x * Math.sin(tour) + c.z * Math.cos(tour)) * k);
       pos.setXYZ(i, ...this.place[i]);
-      const but = this.actives && !this.actives.has(a.id) ? 0.13 : this.fortes?.has(a.id) ? 2 : 1;
+      const but = this.actives && !this.actives.has(a.id) ? 0.22 : this.fortes?.has(a.id) ? 2 : 1;
       force.setX(i, force.getX(i) + (but - force.getX(i)) * 0.09);
     });
     pos.needsUpdate = force.needsUpdate = true;
     this.matiere.uniforms.temps.value = t / 1000;
-    this.matiere.uniforms.echelle.value = this.canvas.clientHeight * this.rendu.getPixelRatio() * (this.camera.aspect < 1 ? 1 : 1.15);
+    this.matiere.uniforms.echelle.value = this.canvas.clientHeight * this.rendu.getPixelRatio() * (this.camera.aspect < 1 ? 1.75 : 1.2);
 
     const pl = this.geoLiens.attributes.position, cl = this.geoLiens.attributes.color, teintes = this.geo.attributes.teinte;
     this.liens.forEach(([i, j], n) => [i, j].forEach((x, m) => {
@@ -313,7 +328,7 @@ export class Galaxie {
     }
     liste.sort((a, b) => a.z - b.z);
     for (const e of liste) {
-      const libre = e.z < 1 && e.f > 0.6 && age > 2.4 && e.y > 90 && e.y < h - 210 && e.x > 40 && e.x < l - 40
+      const libre = e.z < 1 && e.f > 0.6 && age > 2.4 && e.y > 90 && e.y < h - (l > 820 ? 210 : 280) && e.x > 40 && e.x < l - 40
         && !(l > 820 && e.x < 290 && e.y > h / 2 - 150 && e.y < h / 2 + 150)
         && !pris.some(p => Math.abs(p.x - e.x) < large && Math.abs(p.y - e.y) < 62);
       if (libre) pris.push(e);

@@ -8,7 +8,7 @@ os.environ.update(LLM_PROVIDER="none", EMBEDDING_MODEL="hachage",
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from src import classifier, collector, evaluation, memoire, pipeline, rag  # noqa: E402
+from src import agents, classifier, collector, evaluation, memoire, pipeline, rag  # noqa: E402
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Flux test</title>
 <item><title>Titre A - Le Journal</title><description>&lt;b&gt;Résumé&lt;/b&gt; A</description>
@@ -33,7 +33,7 @@ def test_lecture_rss(tmp_path):
 def test_pas_de_doublons():
     n = len(memoire.articles())
     assert memoire.ajouter(collector.load_sample()) == 0
-    assert len(memoire.articles()) == n == 48
+    assert len(memoire.articles()) == n == 52
 
 
 def test_decoupage_garde_tout_le_texte():
@@ -70,9 +70,125 @@ def test_fidelite():
     assert evaluation.lexical_faithfulness("Le président visite la Lune demain matin.", src) == 0.0
 
 
-def test_serveur():
+def test_serveur(monkeypatch):
     from serveur import app
+
+    def sans_internet(sujet, rapide=False):
+        raise RuntimeError("Aucun flux n'est accessible.")
+        yield
+
+    monkeypatch.setattr(pipeline, "collecter", sans_internet)
     c = TestClient(app)
-    assert len(c.get("/api/etat").json()["articles"]) == 48
-    assert '"type": "sources"' in c.get("/api/question", params={"q": "puces"}).text
+    assert len(c.get("/api/etat").json()["articles"]) == 52
+    reponse = c.get("/api/question", params={"q": "puces"}).text
+    assert '"type": "alerte"' in reponse and '"type": "sources"' in reponse  # répond quand même, avec la mémoire
     assert "AI News Intelligence" in c.get("/").text
+
+
+def test_agents():
+    evts = list(agents.preparer_journal())
+    journal = evts[-1]
+    assert len(journal["articles"]) == 3 and journal["audio"]
+    # Le vérificateur a bien renvoyé au moins un article, et la correction cite l'autre chiffre
+    assert any(e["type"] == "verdict" and not all(p["ok"] for p in e["phrases"]) for e in evts)
+    corriges = [a for a in journal["articles"] if a["corrections"]]
+    assert corriges and all("varie selon les journaux" in a["texte"] for a in corriges)
+
+
+def test_verificateur_refuse_une_invention():
+    source = [{"id": 1, "source": "A", "title": "Pluie", "summary": "Il pleut depuis trois jours.", "content": ""}]
+    verdict = list(agents.verifier("Il pleut depuis trois jours. [1] Un dragon attaque la mairie. [1]", source, False))[-1]
+    assert [p["ok"] for p in verdict["phrases"]] == [True, False]
+
+
+def test_question_sur_un_theme():
+    themes = {a["id"]: a["category"] for a in memoire.articles()}
+    assert all(themes[s["id"]] == "Sport" for s in rag.chercher("Sport", 4))
+
+
+def test_texte_complet_sans_menus(tmp_path):
+    """Une page d'article servie en local : on garde le texte, pas le menu."""
+    import functools
+    import http.server
+    import threading
+    paragraphes = "".join(f"<p>Le conseil municipal a voté le point numéro {i} après un long débat public.</p>" for i in range(8))
+    (tmp_path / "a.html").write_text(
+        "<html><head><title>Vote</title></head><body><nav><a href='/'>Accueil Abonnement Connexion</a></nav>"
+        f"<article><h1>Vote du conseil</h1>{paragraphes}</article><footer>Mentions légales</footer></body></html>",
+        encoding="utf-8")
+    gestion = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
+    serveur = http.server.ThreadingHTTPServer(("127.0.0.1", 0), gestion)
+    threading.Thread(target=serveur.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{serveur.server_port}"
+    texte = collector.texte_complet({"link": f"{base}/a.html"})
+    absent = collector.texte_complet({"link": f"{base}/absent.html"})
+    serveur.shutdown()
+    assert "point numéro 7" in texte and "Abonnement" not in texte and absent == ""
+
+
+def test_labo_tokenisation_et_masque():
+    """Le découpage BPE ne perd aucune lettre, et un mot futur ne change pas le calcul des mots précédents."""
+    import sys
+    sys.path.insert(0, "labo")
+    from bpe import Tokeniseur, entrainer
+    vocab, fusions = entrainer(["le chat dort", "le chien dort", "le chat mange"] * 5, 40)
+    tok = Tokeniseur(vocab, fusions)
+    ids = tok.coder("le chat dort")
+    assert "".join(vocab[i] for i in ids) == "le chat dort" and len(ids) < len("le chat dort")
+    torch = pytest.importorskip("torch")
+    from modele import MiniGPT
+    m = MiniGPT(50).eval()
+    a, b = torch.tensor([[1, 2, 3, 4]]), torch.tensor([[1, 2, 3, 9]])
+    with torch.no_grad():
+        assert torch.allclose(m(a)[0, :3], m(b)[0, :3], atol=1e-5)
+
+
+def test_journal_avec_un_llm_simule(monkeypatch):
+    """Un faux serveur Ollama : on vérifie les échanges avec un LLM, sans juger la qualité de ses textes."""
+    import http.server
+    import json
+    import threading
+
+    import config
+    demandes = []
+
+    class FauxOllama(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self._envoyer([{"models": [{"name": "faux:latest"}]}])
+
+        def do_POST(self):
+            prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]["content"]
+            demandes.append(prompt)
+            if '"recherches"' in prompt:
+                texte = '{"recherches": ["chiffres", "réactions"]}'
+            elif '"voix"' in prompt:
+                texte = '[{"voix": 0, "texte": "Bonjour."}, {"voix": 1, "texte": "Au revoir."}]'
+            elif "PHRASES :" in prompt:
+                texte = '{"1": "Rien de tel dans les sources."}' if "Un dragon" in prompt else "{}"
+            else:
+                texte = "Voici une phrase tirée de la source. [1] Un dragon attaque la mairie. [1]"
+            self._envoyer([{"message": {"content": m + " "}} for m in texte.split(" ")])
+
+        def _envoyer(self, lignes):
+            self.send_response(200)
+            self.end_headers()
+            for x in lignes:
+                self.wfile.write((json.dumps(x) + "\n").encode())
+
+    serveur = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FauxOllama)
+    threading.Thread(target=serveur.serve_forever, daemon=True).start()
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "OLLAMA_MODEL", "faux")
+    monkeypatch.setattr(config, "OLLAMA_URL", f"http://127.0.0.1:{serveur.server_port}")
+    evts = list(agents.preparer_journal())
+    reponse = list(rag.repondre("Que disent les articles sur les puces ?"))
+    serveur.shutdown()
+    journal = evts[-1]
+    assert evts[0]["mode"] == "faux" and journal["audio"][0]["texte"] == "Bonjour."
+    assert any(e["type"] == "verdict" and not all(p["ok"] for p in e["phrases"]) for e in evts)
+    # Le LLM simulé s'obstine : la phrase inventée ne doit jamais être publiée
+    assert journal["articles"] and all("dragon" not in a["texte"] for a in journal["articles"])
+    assert reponse[-1]["mode"] == "faux" and any("SOURCES" in d for d in demandes)

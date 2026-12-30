@@ -1,18 +1,10 @@
 // Interface : relie la galaxie, les fiches, les filtres et le chat.
 import { Galaxie, COULEURS } from './galaxie.js';
 import { lireEtat, demander, collecter, demo } from './donnees.js';
+import { creerRedaction } from './redaction.js';
+import { $, h, jourCourt, pluriel, avecCitations } from './outils.js';
 
-const $ = id => document.getElementById(id);
-// Petit fabricant d'éléments : le texte des articles passe toujours par textContent
-const h = (tag, props = {}, ...enfants) => {
-  const e = Object.assign(document.createElement(tag), props);
-  e.append(...enfants.filter(x => x != null));
-  return e;
-};
-const jourCourt = j => new Date(`${j}T12:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
-const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? 's' : ''}`;
-
-let etat, parId, theme = null, jour = null, tour = 0;
+let etat, parId, theme = null, jour = null, tour = 0, labo = null;
 const galaxie = new Galaxie($('ciel'), $('etiquettes'), {
   auClic: id => (id == null ? fermer() : ouvrirArticle(id)),
   auClicEvenement: e => ouvrirEvenement(e),
@@ -38,6 +30,7 @@ const ligne = (a, detail) => h('button', { className: 'liste', onclick: () => ou
   h('b', { textContent: a.title }), h('small', { textContent: detail }));
 
 function ouvrirArticle(id) {
+  allerA('galaxie');
   tour++;
   const a = parId.get(id), e = etat.evenements.find(x => x.articles.includes(id));
   galaxie.effacerQuestion();
@@ -47,7 +40,7 @@ function ouvrirArticle(id) {
   const curseur = h('i');
   curseur.style.left = `${(a.sentiment_score + 1) * 50}%`;
   fiche(
-    h('p', { className: 'meta' }, h('b', { textContent: a.source }), ` · ${jourCourt(a.day)} · ${a.category}`),
+    h('p', { className: 'meta' }, h('b', { textContent: a.source }), ` · ${jourCourt(a.day)} · ${a.category}${a.link.includes('example.com') ? ' · article fictif' : ''}`),
     h('h2', { textContent: a.title }),
     h('p', { textContent: a.summary }),
     a.content && h('p', { textContent: a.content.length > 420 ? `${a.content.slice(0, 420)}…` : a.content }),
@@ -85,29 +78,46 @@ async function poser(q) {
   const reponse = h('p', { className: 'reponse attente' }), sources = h('div'), mode = h('p', { className: 'meta' });
   fiche(h('p', { className: 'meta', textContent: 'Ta question' }), h('h2', { textContent: q }), reponse, mode, sources);
   let texte = '', trouvees = [];
+  const montrer = () => {
+    const ids = trouvees.filter(Boolean).map(s => s.id);
+    galaxie.allumer(ids, ids);
+    galaxie.approcher(ids, 55);
+    galaxie.relier(ids);
+  };
+  const etapes = h('p', { className: 'meta' });
+  reponse.before(etapes);
   try {
     for await (const e of demander(q)) {
       if (moi !== tour) return;
-      if (e.type === 'sources') {
+      if (e.type === 'etape') etapes.textContent = e.texte;
+      else if (e.type === 'alerte') etapes.textContent = `${e.texte} Voici ce que j'ai déjà en mémoire.`;
+      else if (e.type === 'galaxie') {
+        etat = await lireEtat();
+        if (moi !== tour) return;
+        etapes.textContent = '';
+        afficherEtat();
+      } else if (e.type === 'sources') {
         trouvees = e.sources;
-        const ids = trouvees.map(s => s.id);
-        galaxie.allumer(ids, ids);
-        if (ids.length) { galaxie.approcher(ids, 55); galaxie.relier(ids); }
-        sources.replaceChildren(...(ids.length ? [h('h3', { textContent: 'Sources utilisées' })] : []),
-          ...trouvees.map((s, i) => ligne(s, `[${i + 1}] ${s.source} · ${jourCourt(s.day)}`)));
+        if (trouvees.some(Boolean)) montrer();
+        sources.replaceChildren(...(trouvees.some(Boolean) ? [h('h3', { textContent: 'Sources utilisées' })] : []),
+          ...trouvees.map((s, i) => s && ligne(s, `[${i + 1}] ${s.source} · ${jourCourt(s.day)}`)).filter(Boolean));
+        if (texte) reponse.replaceChildren(...avecCitations(texte, trouvees, ouvrirArticle));
+      } else if (e.type === 'vide') {
+        reponse.textContent = "Aucun article de la démonstration n'en parle. Voici ce que tu peux explorer :";
+        galaxie.allumer(null);
+        galaxie.vue();
+        sources.replaceChildren(...etat.evenements.map(ev => h('button', { className: 'liste', onclick: () => ouvrirEvenement(ev) },
+          h('b', { textContent: ev.titre }), h('small', { textContent: `${ev.categorie} · ${pluriel(ev.articles.length, 'article')}` }))));
       } else if (e.type === 'texte') {
         texte += e.texte;
-        // Les citations [1] deviennent des boutons qui ouvrent l'article
-        reponse.replaceChildren(...texte.split(/(\[\d+\])/).map(m => {
-          const s = /^\[\d+\]$/.test(m) && trouvees[m.slice(1, -1) - 1];
-          return s ? h('button', { textContent: m.slice(1, -1), title: s.title, onclick: () => ouvrirArticle(s.id) }) : m;
-        }));
+        reponse.replaceChildren(...avecCitations(texte, trouvees, ouvrirArticle));
       } else if (e.type === 'fin') mode.textContent = `Réponse : ${e.mode}`;
     }
   } catch (err) {
     if (moi === tour) reponse.textContent = `Impossible de répondre. ${err.message}`;
   }
   reponse.classList.remove('attente');
+  if (moi === tour && !etat.articles.length) etapes.textContent = '';
 }
 $('question').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) poser(q); };
 $('fermer').onclick = fermer;
@@ -132,7 +142,7 @@ function dessinerFiltres() {
     b.style.setProperty('--c', COULEURS[c]);
     return b;
   }));
-  const jours = [...new Set(etat.articles.map(a => a.day))].sort();
+  const jours = [...new Set(etat.articles.map(a => a.day))].sort().slice(-7);
   $('jours').replaceChildren(...(jours.length > 1 ? ['', ...jours] : []).map(j => {
     const b = h('button', { textContent: j ? jourCourt(j) : 'Tous les jours', onclick: () => choisir(() => { jour = j || null; }) });
     b.dataset.v = j;
@@ -158,25 +168,46 @@ $('formCollecte').onsubmit = e => { e.preventDefault(); lancerCollecte(false); }
 $('demo').onclick = () => lancerCollecte(true);
 $('annuler').onclick = () => $('collecte').close();
 
+// ---------- Pages : galaxie, rédaction, labo ----------
+const redaction = creerRedaction({
+  galaxie, ouvrirArticle, estFictif: () => estFictif(),
+});
+function allerA(vue) {
+  if (document.body.dataset.vue === vue) return;
+  document.body.dataset.vue = vue;
+  if (location.hash.slice(1) !== vue) location.hash = vue;
+  for (const a of $('menu').children) a.toggleAttribute('aria-current', a.hash === `#${vue}`);
+  if (vue !== 'redaction') redaction.quitter();
+  galaxie.enPause = vue === 'labo';
+  if (etat) fermer();
+  if (vue === 'redaction' && etat) { theme = jour = null; filtrer(); galaxie.vue(); }
+  if (vue === 'labo' && !labo) labo = import('./labo.js').then(m => m.ouvrirLabo()).catch(err => { $('labo').textContent = `Le Labo n'a pas pu s'ouvrir. ${err.message}`; });
+}
+const suivreAdresse = () => allerA(['redaction', 'labo'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'galaxie');
+addEventListener('hashchange', suivreAdresse);
+
 // ---------- Démarrage ----------
-async function demarrer() {
-  etat = await lireEtat();
+function afficherEtat() {
   parId = new Map(etat.articles.map(a => [a.id, a]));
   theme = jour = null;
-  tour++;
-  $('fiche').hidden = true;
-  $('suggestions').hidden = false;
-  const n = etat.articles.length, fictif = n && etat.articles.every(a => a.link.includes('example.com'));
+  redaction.remettre();
+  const n = etat.articles.length, fictif = n && estFictif();
   $('resume').replaceChildren(
-    n ? `${pluriel(n, 'article')}, ${pluriel(etat.evenements.length, 'événement')}${fictif ? '. Articles fictifs, pour la démonstration.' : ''}` : 'La galaxie est vide.',
+    n ? `${pluriel(n, 'article')}, ${pluriel(etat.evenements.length, 'événement')}${fictif ? '. Exemples fictifs : cherche un sujet pour avoir de vrais articles.' : ''}` : 'La galaxie est vide.',
     demo ? '' : h('button', { textContent: 'Nouvelle collecte', onclick: () => { $('etapes').replaceChildren(); $('collecte').showModal(); } }));
   galaxie.charger(etat.articles, etat.evenements);
   dessinerFiltres();
   filtrer();
-  const idees = fictif
-    ? ["Que change la régulation de l'IA ?", "Combien d'habitants ont été évacués ?", "L'IA aide-t-elle à dépister le cancer ?"]
-    : etat.evenements.slice(0, 3).map(e => `Que sait-on sur : ${e.titre.slice(0, 48)}${e.titre.length > 48 ? '…' : ''}`);
+  const idees = ['Intelligence artificielle', 'Football', 'Maroc', 'Climat', 'Cinéma'];
   $('suggestions').replaceChildren(...idees.map(q => h('button', { textContent: q, onclick: () => poser(q) })));
-  if (!n && !demo) $('collecte').showModal();
 }
+const estFictif = () => etat.articles.every(a => a.link.includes('example.com'));
+async function demarrer() {
+  etat = await lireEtat();
+  tour++;
+  $('fiche').hidden = true;
+  $('suggestions').hidden = false;
+  afficherEtat();
+}
+suivreAdresse();
 demarrer().catch(err => { $('resume').textContent = `Impossible de charger la galaxie. ${err.message}`; });
