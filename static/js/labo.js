@@ -222,7 +222,7 @@ export async function ouvrirLabo() {
         curseur('Température', 0.1, 2, 0.05, temperature, v => virgule(v), v => { temperature = v; montrerChoix(); }),
         curseur('Top-p', 0.05, 1, 0.05, topP, v => virgule(v), v => { topP = v; montrerChoix(); }),
         h('p', { textContent: 'Température basse : prudent et répétitif. Haute : surprenant, puis absurde. Top-p garde seulement les tokens les plus probables ; les barres grises sont exclues.' })))),
-    section('lora', 'Adapter le modèle avec LoRA', `On gèle le modèle et on apprend seulement une petite correction B·A. Ici, on lui apprend le style de nos articles d'exemple sur l'IA.`,
+    section('lora', 'Adapter le modèle avec LoRA', `On gèle le modèle et on apprend seulement une petite correction B·A. Ici, on lui apprend le style de nos articles d'exemple. Avec si peu de textes, l'erreur remonte vite : on garde le meilleur moment.`,
       h('div', { className: 'chiffres' }, chiffre(nombre(d.parametres_lora), `paramètres appris, soit ${virgule(d.parametres_lora / d.parametres * 100, 1)} % du modèle`), chiffre(`${virgule(L[0][1])} → ${virgule(mieux(L))}`, 'erreur sur des articles jamais vus, avant et après')),
       h('div', { className: 'ligne' }, h('label', { className: 'champ' }, h('span', { textContent: 'Même début pour les deux' }), debutLora), comparer),
       h('div', { className: 'deux' }, h('div', {}, h('h3', { textContent: 'Avant' }), avant), h('div', {}, h('h3', { textContent: 'Après LoRA' }), apres))),

@@ -23,7 +23,7 @@ QUESTION = set("quoi quel quelle quels quelles comment pourquoi quand combien o�
 
 
 def sans_accents(texte: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", texte.lower()) if not unicodedata.combining(c))
+    return "".join(c for c in unicodedata.normalize("NFD", texte.lower().replace("œ", "oe")) if not unicodedata.combining(c))
 
 
 def mots(texte: str) -> list[str]:
@@ -33,6 +33,7 @@ def mots(texte: str) -> list[str]:
 
 def mots_cles(question: str) -> str:
     """La question réduite à ses mots utiles, pour interroger les flux de presse."""
+    question = re.sub(r"(?i)\bquel(le)? (temps|météo)\b( fait| fera)?", "météo ", question)
     gardes = [m for m in re.findall(r"[\w-]+", re.sub(r"\b(?:\w{1,2}|qu)['’]|-t-(?:il|elle|on)\b|-(?:il|elle|on|ils|elles|tu|ce|moi)\b", " ", question))
               if m.lower() not in VIDES | QUESTION and len(m) > 1]
     return " ".join(gardes) or question.strip()
@@ -65,8 +66,11 @@ def _rangs(scores: np.ndarray) -> np.ndarray:
     return rangs
 
 
-def chercher(question: str, k: int = 5) -> list[dict]:
-    """Les k articles les plus utiles, chacun avec son meilleur passage."""
+def chercher(question: str, k: int = 5, sujet: str | None = None) -> list[dict]:
+    """Les k articles les plus utiles, chacun avec son meilleur passage.
+
+    sujet : recherche de presse qui vient d'être faite. Ses articles passent devant, ce qui permet de répondre
+    même avec une faute de frappe (« Mbapé » trouve les articles sur Mbappé)."""
     passages, vecteurs = memoire.passages()
     if not passages:
         return []
@@ -79,10 +83,14 @@ def chercher(question: str, k: int = 5) -> list[dict]:
     # Si la question est juste le nom d'un thème, les articles de ce thème passent devant
     cles = set(mots(mots_cles(question)))
     rrf += np.array([cles == set(mots(arts[p["article_id"]]["category"])) for p in passages], dtype=float)
+    frais = np.array([bool(sujet) and arts[p["article_id"]]["topic"] == sujet for p in passages])
+    rrf += frais
+    # Un article sans aucun mot commun et loin par le sens n'est pas une source : mieux vaut n'en citer aucune
+    utile = frais | (lexical > 0) | (semantique >= 0.45)
     resultats, vus = [], set()
     for i in np.argsort(-rrf):
         a = arts[passages[i]["article_id"]]
-        if a["id"] in vus:
+        if a["id"] in vus or not utile[i]:
             continue
         vus.add(a["id"])
         resultats.append({"id": a["id"], "title": a["title"], "source": a["source"], "link": a["link"],
@@ -107,6 +115,7 @@ def reponse_extractive(question: str, sources: list[dict]) -> str:
 
 def repondre_a_tout(question: str, collecter):
     """N'importe quel sujet : s'il n'est pas déjà en mémoire, on va d'abord chercher de vrais articles."""
+    trouve = None
     if not deja_couvert(question):
         sujet, erreur = mots_cles(question), None
         yield {"type": "etape", "texte": f"Recherche de vrais articles sur « {sujet} »"}
@@ -115,7 +124,7 @@ def repondre_a_tout(question: str, collecter):
             try:
                 for t in collecter(essai, rapide=True):
                     yield {"type": "etape", "texte": t}
-                erreur = None
+                erreur, trouve = None, essai
                 break
             except RuntimeError as e:
                 erreur = str(e)
@@ -123,15 +132,17 @@ def repondre_a_tout(question: str, collecter):
             yield {"type": "alerte", "texte": erreur}
         else:
             yield {"type": "galaxie"}  # l'interface recharge la carte avec les nouvelles étoiles
-    yield from repondre(question)
+    yield from repondre(question, sujet=trouve)
 
 
-def repondre(question: str, k: int = 5):
+def repondre(question: str, k: int = 5, sujet: str | None = None):
     """Générateur d'événements : d'abord les sources, puis la réponse morceau par morceau."""
-    sources = chercher(question, k)
+    sources = chercher(question, k, sujet)
     yield {"type": "sources", "sources": sources}
     if not sources:
-        yield {"type": "texte", "texte": "La mémoire est vide. Lance d'abord une collecte."}
+        yield {"type": "texte", "texte": "Je n'ai aucun article sur ce sujet, donc je n'invente pas de réponse. "
+               "Vérifie ta connexion Internet ou essaie d'autres mots."}
+        yield {"type": "fin", "mode": "aucune source"}
         return
     if llm.is_available():
         contexte = "\n\n".join(f"[{i}] ({s['source']}, {s['day']}) {s['title']}. {s['passage']}"

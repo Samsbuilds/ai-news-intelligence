@@ -13,6 +13,10 @@ import config
 
 ENTETES = {"User-Agent": "Mozilla/5.0 (projet etudiant; lecture de flux RSS)"}
 
+# Pages de résultats et banques d'images que Bing glisse parmi les articles
+PAS_UN_ARTICLE = re.compile(r"afficher les résultats photos|toutes les actualités et articles récents autour|banque d.images"
+                            r"|stock (?:illustrations|photos)|libres? de droits?", re.I)
+
 
 def clean_html(texte: str) -> str:
     texte = re.sub(r"<[^>]+>", " ", texte or "")
@@ -58,6 +62,22 @@ def fetch_feed(url: str, limit: int = 30) -> list[dict]:
     return resultat
 
 
+def wikipedia(sujet: str) -> list[dict]:
+    """Secours quand la presse parle peu d'un sujet : les introductions des pages Wikipédia les plus proches."""
+    try:
+        r = requests.get("https://fr.wikipedia.org/w/api.php", headers=ENTETES, timeout=8, params={
+            "action": "query", "generator": "search", "gsrsearch": sujet, "gsrlimit": 3, "prop": "extracts|info",
+            "exintro": 1, "explaintext": 1, "exlimit": 3, "inprop": "url", "format": "json"})
+        r.raise_for_status()
+        pages = sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+    except (requests.RequestException, ValueError):
+        return []
+    return [{"title": p["title"], "summary": " ".join(re.split(r"(?<=[.!?])\s+", p["extract"].strip())[:2])[:400],
+             "content": p["extract"].strip()[:12000], "source": "Wikipédia", "link": p["fullurl"],
+             "published": p.get("touched", ""), "day": p.get("touched", "")[:10] or date.today().isoformat()}
+            for p in pages if p.get("extract", "").strip()]
+
+
 def texte_complet(article: dict) -> str:
     """Télécharge la page de l'article et garde seulement son texte (sans menus ni publicités)."""
     if "news.google.com" in article["link"]:
@@ -97,17 +117,24 @@ def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print, rapide: boo
         trouves += lot
     if len(trouves) < 4 and en_panne < len(flux):  # sujet rare : on accepte aussi les articles plus anciens
         trouves += lire(_google(sujet).replace(quote(" when:30d"), "")) or []
-    if en_panne == len(flux):
+    if len(trouves) < 4:
+        encyclopedie = wikipedia(sujet)
+        if encyclopedie:
+            log("Peu d'articles de presse : je complète avec Wikipédia")
+        trouves += encyclopedie
+    if en_panne == len(flux) and not trouves:
         raise RuntimeError("Aucun flux n'est accessible. Vérifie ta connexion Internet.")
     vus, uniques = set(), []
     for a in trouves:
         cle = re.sub(r"\W+", "", a["title"].lower())
+        if PAS_UN_ARTICLE.search(f"{a['title']} {a['summary']}"):
+            continue
         if cle and a["link"] and cle not in vus:
             vus.add(cle)
             uniques.append({**a, "topic": sujet})
     uniques = uniques[:limit]
     with ThreadPoolExecutor(8) as pool:
-        for a, texte in zip(uniques, pool.map(texte_complet, uniques)):
+        for a, texte in zip(uniques, pool.map(lambda a: a["content"] or texte_complet(a), uniques)):
             a["content"] = texte
             if not a["summary"]:
                 a["summary"] = " ".join(re.split(r"(?<=[.!?])\s+", texte)[:2])[:400]

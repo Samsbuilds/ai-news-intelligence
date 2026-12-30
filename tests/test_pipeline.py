@@ -192,3 +192,37 @@ def test_journal_avec_un_llm_simule(monkeypatch):
     # Le LLM simulé s'obstine : la phrase inventée ne doit jamais être publiée
     assert journal["articles"] and all("dragon" not in a["texte"] for a in journal["articles"])
     assert reponse[-1]["mode"] == "faux" and any("SOURCES" in d for d in demandes)
+
+
+def test_presse_vide_puis_wikipedia(monkeypatch):
+    """Si la presse n'a rien, on complète avec Wikipédia ; si tout est coupé, on le dit sans rien inventer."""
+    class Reponse:
+        content = b"<rss><channel></channel></rss>"
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"query": {"pages": {"1": {"title": "Zythologie", "index": 1, "touched": "2026-11-02T08:00:00Z",
+                    "fullurl": "https://fr.wikipedia.org/wiki/Zythologie",
+                    "extract": "La zythologie est l'étude de la bière. Elle décrit sa fabrication."}}}}
+
+    monkeypatch.setattr(collector.requests, "get", lambda *a, **k: Reponse())
+    a = collector.collect("zythologie", rapide=True, log=lambda t: None)
+    assert [(x["source"], x["day"]) for x in a] == [("Wikipédia", "2026-11-02")] and "bière" in a[0]["summary"]
+
+    def coupe(*a, **k):
+        raise collector.requests.ConnectionError("coupé")
+
+    monkeypatch.setattr(collector.requests, "get", coupe)
+    evts = list(rag.repondre_a_tout("xylophone moldave", pipeline.collecter))
+    assert any(e["type"] == "alerte" for e in evts)
+    assert [e["sources"] for e in evts if e["type"] == "sources"] == [[]]
+
+
+def test_faute_de_frappe():
+    """Les articles trouvés à l'instant passent devant, même si le mot est mal écrit."""
+    memoire.ajouter([{"title": "Kylian Mbappé marque deux buts", "summary": "Le Real gagne.", "content": "",
+                      "source": "A", "link": "https://journal.fr/m", "published": "", "day": "2026-12-20", "topic": "Mbapé",
+                      "category": "Sport", "sentiment": "neutre", "sentiment_score": 0.0}])
+    assert "Mbappé" in rag.chercher("Mbapé", 3, sujet="Mbapé")[0]["title"]

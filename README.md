@@ -1,16 +1,21 @@
 # AI News Intelligence
 
-Une **galaxie 3D des actualités** pour un projet d'IA générative textuelle. Chaque étoile est un
-article de presse. Les articles de sens proche se regroupent, et quand on pose une question,
-les étoiles qui servent à répondre s'allument.
+Une **salle de rédaction IA** pour un projet d'IA générative textuelle, en trois espaces :
 
-> **Version 2 en construction.** Fait : galaxie, questions avec sources, historique, articles complets.
-> À venir : agents visibles en direct, Labo du cours, journal audio.
+- **Galaxie** : chaque étoile est un article. Tape n'importe quel sujet : le projet cherche de vrais articles,
+  les place par sens et répond avec ses sources.
+- **Rédaction** : quatre agents (chef, reporter, rédacteur, vérificateur) préparent un journal sous tes yeux.
+  Le vérificateur renvoie les phrases sans preuve. Le journal s'écoute aussi, à deux voix.
+- **Labo** : tokens, embeddings, positions, attention, température, top-p et LoRA, calculés en direct
+  par un mini-Transformer codé et entraîné pour ce projet.
 
 ## Lancer le projet
 
-**Windows** : installe [Python](https://www.python.org/downloads/) (coche « Add Python to PATH »),
-puis double-clique sur `lancer.bat`. Le navigateur s'ouvre tout seul.
+**Windows**
+1. Installe [Python](https://www.python.org/downloads/) (3.10 ou plus) et coche « Add Python to PATH ».
+2. Dézippe le dossier (clic droit, « Extraire tout »).
+3. Double-clique sur `lancer.bat`. La première fois, l'installation prend quelques minutes.
+   Le navigateur s'ouvre ensuite tout seul sur http://localhost:8000.
 
 **Mac / Linux**
 ```bash
@@ -19,43 +24,76 @@ pip install -r requirements.txt
 python serveur.py
 ```
 
-Clique ensuite sur « Articles d'exemple » (fictifs, sans Internet) ou lance une vraie collecte.
+Au premier lancement, le modèle d'embeddings (environ 200 Mo) se télécharge une seule fois.
 
-**Ajouter un LLM (facultatif)** : installe [Ollama](https://ollama.com/download), puis
-`ollama pull qwen2.5:3b`. Il est détecté tout seul. Pour OpenAI ou Claude, copie `.env.example`
-en `.env`, mets ta clé, puis `pip install openai` ou `pip install anthropic`.
-Sans LLM, les réponses sont des extraits exacts des articles.
+**Ajouter un LLM (facultatif)** : installe [Ollama](https://ollama.com/download), puis tape
+`ollama pull qwen2.5:3b` dans un terminal et relance le projet. Il est détecté tout seul.
+Pour OpenAI ou Claude : copie `.env.example` en `.env`, mets ta clé, puis
+`venv\Scripts\python -m pip install openai` (ou `anthropic`).
+Sans LLM, tout marche aussi : les textes sont alors des phrases exactes des articles.
+
+## Le cours dans le projet
+
+| Notion | Où la voir | Code |
+|---|---|---|
+| Tokenisation BPE | Labo | `labo/bpe.py` |
+| Embeddings | Labo, Galaxie | `src/embeddings.py` |
+| Positions : sinus et RoPE | Labo | `labo/modele.py`, `static/js/labo.js` |
+| Attention à plusieurs têtes, masque causal | Labo | `labo/modele.py`, `static/js/modele.js` |
+| Transformer (type GPT) et entraînement | Labo | `labo/entrainer.py` |
+| Température et top-p | Labo | `static/js/modele.js` |
+| Fine-tuning LoRA | Labo | `labo/modele.py`, `labo/entrainer.py` |
+| Classification zero-shot | Couleurs des étoiles | `src/classifier.py` |
+| Similarité, clustering, t-SNE | Galaxie | `src/clustering.py`, `src/carte.py` |
+| Base vectorielle et RAG hybride (BM25 + vecteurs + RRF) | Réponses avec sources | `src/memoire.py`, `src/rag.py` |
+| Prompts, sorties JSON, streaming | Rédaction | `src/llm.py`, `src/agents.py` |
+| Agents et outils | Rédaction | `src/agents.py` |
+| Résumé de plusieurs documents, divergences | Édition du jour | `src/agents.py`, `src/summarizer.py` |
+| Évaluation et hallucinations | Vérificateur, score de fidélité | `src/evaluation.py` |
+| Analyse de sentiment | Fiche d'un article | `src/sentiment.py` |
 
 ## Comment ça marche
 
 ```
-Flux RSS ─► texte complet ─► thème et ton ─► passages + vecteurs ─► mémoire (SQLite)
-                                                                        │
-              question ─► BM25 + vecteurs ─► fusion RRF ─► réponse citée┤
-                                                                        │
-                       galaxie 3D ◄── t-SNE + regroupement ◄────────────┘
+Sujet ─► Bing News + Google News + flux RSS ─► texte des articles ─► thème, ton, vecteurs ─► mémoire SQLite
+                                                                                                  │
+ Galaxie 3D  ◄── t-SNE + regroupement ◄───────────────────────────────────────────────────────────┤
+ Réponse     ◄── LLM ou extraits ◄── fusion RRF ◄── BM25 + vecteurs ◄── question ─────────────────┤
+ Journal     ◄── vérificateur ⇄ rédacteur ◄── reporter ◄── chef ◄─────────────────────────────────┘
 ```
 
-| Fichier | Rôle |
+## Le mini-Transformer
+
+| | |
 |---|---|
-| `serveur.py` | Serveur web (FastAPI), réponses envoyées en direct |
-| `src/collector.py` | Flux RSS et texte complet des articles |
-| `src/memoire.py` | Base vectorielle faite maison : SQLite + similarité cosinus avec NumPy |
-| `src/embeddings.py` | Vecteurs des textes (Transformer multilingue, 384 dimensions) |
-| `src/carte.py` | Passage de 384 à 3 dimensions avec t-SNE, voisins les plus proches |
-| `src/clustering.py` | Regroupement des articles qui parlent du même événement |
-| `src/rag.py` | Recherche hybride (BM25 + vecteurs + RRF) et réponse avec citations |
-| `src/classifier.py`, `src/sentiment.py` | Thème et ton des articles |
-| `src/summarizer.py`, `src/evaluation.py` | Résumés, divergences, score de fidélité |
-| `src/llm.py` | Ollama, OpenAI ou Claude |
-| `static/` | L'interface (Three.js) |
+| Architecture | type GPT : 4 couches, 6 têtes, 192 dimensions, RoPE, RMSNorm |
+| Paramètres | 2 164 416, plus 36 864 pour LoRA (1,7 %) |
+| Vocabulaire | 2 048 tokens, BPE appris par nous |
+| Textes | 35 663 phrases : UD French-GSD, Sequoia, PUD et un extrait d'Europarl |
+| Erreur de validation | 7,66 au départ, 3,24 après 3 830 pas (26 minutes sur processeur) |
+| LoRA | 3,62 avant, 3,48 après, sur deux événements jamais vus à l'entraînement (meilleur point gardé) |
+
+Les calculs du navigateur (`static/js/modele.js`) donnent les mêmes scores que PyTorch sur la phrase de contrôle.
+
+Pour le réentraîner : `pip install torch numpy` puis `python labo/entrainer.py`
+(`--lora-seul` refait seulement l'adaptation), ou avec un GPU gratuit :
+[ouvrir dans Google Colab](https://colab.research.google.com/github/Samsbuilds/ai-news-intelligence/blob/v2/labo/entrainer_colab.ipynb).
+
+## N'importe quel sujet ?
+
+Essai du 30 décembre 2026 avec de vrais flux : 88 sujets variés (noms, questions, fautes de frappe, arabe, japonais,
+sujets rares). Tous ont donné des articles, et environ 85 étaient bien dans le sujet. Ratés connus : « C'est quoi un
+Transformer en IA ? » (compris comme le verbe), « coup d'afrique », et « inflasion » (articles en espagnol).
+Si la presse a moins de 4 articles, le projet complète avec Wikipédia. Sans Internet, il le dit et n'invente rien.
 
 ## Limites
 
-- Si le modèle d'embeddings ne peut pas être téléchargé, le projet compare les mots (hachage de n-grammes)
-  et non le sens. `static/demo/etat.json` a été calculé avec ce repli.
-- Les liens Google News cachent l'adresse du journal : ces articles gardent seulement leur titre.
-- t-SNE garde les voisinages, mais les grandes distances entre groupes ne veulent rien dire.
+- Les 52 articles de départ sont **fictifs**. Ils disparaissent dès que de vrais articles arrivent.
+- Certains journaux bloquent la lecture de leurs pages : on garde alors le titre et le résumé.
+  Les liens Google News cachent l'adresse du journal : ces articles gardent souvent leur titre seul.
+- Sans LLM, le vérificateur compare les mots avec les sources : il peut se tromper sur une reformulation.
+- t-SNE garde les voisinages, mais la distance entre deux groupes éloignés ne veut rien dire.
+- Le mini-Transformer est tout petit : il imite la forme du français, il n'informe pas.
 
 ## Tests
 
@@ -63,3 +101,5 @@ Flux RSS ─► texte complet ─► thème et ton ─► passages + vecteurs �
 pip install pytest httpx
 python -m pytest tests -q
 ```
+Les tests n'utilisent ni Internet ni vrai LLM (un faux serveur Ollama vérifie les échanges).
+Un test du masque causal est ignoré si PyTorch n'est pas installé.
