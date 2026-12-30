@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 import config
-from src import agents, pipeline, rag
+from src import agents, embeddings, pipeline, rag
 
 # Sur certains Windows, .js est déclaré « texte » et le navigateur refuse alors les modules
 mimetypes.add_type("text/javascript", ".js")
@@ -55,6 +55,8 @@ app.mount("/", StaticFiles(directory=config.STATIC_DIR, html=True))
 
 if __name__ == "__main__":
     import uvicorn
+    print("Préparation du modèle de langue (environ 240 Mo à télécharger la première fois)...")
+    print("Modèle prêt :", embeddings.nom())
     if "--sans-navigateur" not in sys.argv:
         threading.Timer(2, webbrowser.open, [f"http://localhost:{config.PORT}"]).start()
     print(f"\n  AI News Intelligence : http://localhost:{config.PORT}\n  (Ctrl+C pour arrêter)\n")

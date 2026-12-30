@@ -18,3 +18,4 @@ reports/*
 .vscode/
 .idea/
 data/memoire.db*
+data/modele/

@@ -4,6 +4,7 @@ Modèle principal : un Transformer multilingue (type BERT, 384 dimensions), exé
 fastembed (ONNX, sans PyTorch). S'il ne peut pas être téléchargé, repli sur un
 « hachage » de n-grammes de caractères : il compare les mots, pas vraiment le sens.
 """
+import os
 import re
 
 import numpy as np
@@ -22,7 +23,7 @@ def _charger():
         if config.EMBEDDING_MODEL != "hachage":
             try:
                 from fastembed import TextEmbedding
-                _modele = TextEmbedding(config.EMBEDDING_MODEL)
+                _modele = TextEmbedding(config.EMBEDDING_MODEL, cache_dir=os.path.join(config.BASE, "data", "modele"))
             except Exception as e:
                 print(f"[embeddings] modèle indisponible ({type(e).__name__}) : repli sur le hachage")
     return _modele

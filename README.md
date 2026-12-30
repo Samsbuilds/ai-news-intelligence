@@ -24,7 +24,7 @@ pip install -r requirements.txt
 python serveur.py
 ```
 
-Au premier lancement, le modèle d'embeddings (environ 200 Mo) se télécharge une seule fois.
+Au premier lancement, le modèle d'embeddings (environ 240 Mo) se télécharge une seule fois.
 
 **Ajouter un LLM (facultatif)** : installe [Ollama](https://ollama.com/download), puis tape
 `ollama pull qwen2.5:3b` dans un terminal et relance le projet. Il est détecté tout seul.
