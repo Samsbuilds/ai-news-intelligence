@@ -46,7 +46,7 @@ export class Galaxie {
     });
     new ResizeObserver(() => this._taille()).observe(canvas);
     this._taille();
-    this.rendu.setAnimationLoop(t => this._image(t));
+    this.rendu.setAnimationLoop(t => this._cadence(t));
   }
 
   _taille() {
@@ -162,7 +162,7 @@ export class Galaxie {
           const d = this.cible[i].distanceTo(this.cible[j]);
           if (d < mieux[0]) mieux = [d, i, j];
         }
-        this.liens.push(mieux.slice(1));
+        if (mieux[0] < this.distance * 0.3) this.liens.push(mieux.slice(1)); // pas de trait géant à travers l'écran
         relies.push(mieux[2]);
         libres.delete(mieux[2]);
       }
@@ -262,6 +262,22 @@ export class Galaxie {
     this.faisceaux = null;
   }
 
+  // Ordinateur lent : on baisse la finesse, puis le nombre d'images, pour laisser le reste de la page fluide.
+  _cadence(t) {
+    if (this.lent && t - this.derniere < 150 && !this.vol) return;
+    const ecart = t - (this.derniere ?? t);
+    this.derniere = t;
+    if (!this.lent && ecart < 1500) {
+      this.moyenne = (this.moyenne ?? 16) * 0.9 + ecart * 0.1;
+      if (this.moyenne > 55) {
+        const r = this.rendu.getPixelRatio();
+        if (r > 0.6) { this.rendu.setPixelRatio(Math.max(r * 0.65, 0.5)); this._taille(); } else this.lent = true;
+        this.moyenne = 16;
+      }
+    }
+    this._image(t);
+  }
+
   _image(t) {
     if (this.enPause) return;
     const maintenant = performance.now();
@@ -319,7 +335,7 @@ export class Galaxie {
   // Titres des événements : les plus proches d'abord, sans chevauchement
   _etiquettes(age, force) {
     const l = this.canvas.clientWidth, h = this.canvas.clientHeight, v = new THREE.Vector3(), pris = [];
-    const bas = l > 820 ? 185 : 215, liste = [];
+    const u = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16, bas = (l > 820 ? 80 : 180) * u, liste = [];
     for (const n of this.nebuleuses) {
       const f = Math.max(...n.idx.map(i => Math.min(force.getX(i), 1)));
       n.m.material.opacity = 0.5 * f * f * Math.min(age / 3, 1);
@@ -330,8 +346,8 @@ export class Galaxie {
     for (const e of liste) {
       e.b.haut ||= e.b.offsetHeight; // place réelle du titre à l'écran
       const w = e.b.offsetWidth, g = e.x - w / 2, y = e.y + 14, d = g + w, f = y + (e.b.haut || 80);
-      const libre = e.z < 1 && e.f > 0.6 && age > 2.4 && y > 100 && f < h - bas && g > 8 && d < l - 8
-        && !(l > 820 && g < 230) // les filtres, à gauche
+      const libre = e.z < 1 && e.f > 0.6 && age > 2.4 && y > 205 * u && f < h - bas && g > 8 && d < l - 8
+        && !(l > 820 && g < 230 * u) // les filtres, à gauche
         && !pris.some(p => g < p.d + 14 && d > p.g - 14 && y < p.f + 10 && f > p.y - 10);
       if (libre) pris.push({ g, d, y, f });
       e.b.style.opacity = libre ? 1 : 0;

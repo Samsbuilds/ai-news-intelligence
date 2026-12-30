@@ -13,6 +13,7 @@ import numpy as np
 from src import llm, memoire
 from src.embeddings import VIDES, embed
 from src.evaluation import _sentences
+from src.nettoyage import phrases_utiles
 
 
 # Mots des questions qui n'aident pas à chercher
@@ -83,7 +84,7 @@ def chercher(question: str, k: int = 5, sujet: str | None = None) -> list[dict]:
     # Si la question est juste le nom d'un thème, les articles de ce thème passent devant
     cles = set(mots(mots_cles(question)))
     rrf += np.array([cles == set(mots(arts[p["article_id"]]["category"])) for p in passages], dtype=float)
-    frais = np.array([bool(sujet) and arts[p["article_id"]]["topic"] == sujet for p in passages])
+    frais = np.array([bool(sujet) and sans_accents(arts[p["article_id"]]["topic"] or "") == sans_accents(sujet) for p in passages])
     rrf += frais
     # Un article sans aucun mot commun et loin par le sens n'est pas une source : mieux vaut n'en citer aucune
     utile = frais | (lexical > 0) | (semantique >= 0.45)
@@ -99,6 +100,24 @@ def chercher(question: str, k: int = 5, sujet: str | None = None) -> list[dict]:
         if len(resultats) == k:
             break
     return resultats
+
+
+def est_un_theme(question: str) -> bool:
+    """« Football » ou « énergie solaire » sont des thèmes ; « Qui a gagné ? » est une question."""
+    return "?" not in question and len(question.split()) <= 4 and not re.match(
+        r"(?i)(qui|que|quoi|quel|quelle|quels|quelles|comment|pourquoi|quand|combien|où|est-ce|c'est)\b", question.strip())
+
+
+def sources_du_theme(sujet: str, k: int) -> list[dict]:
+    """Pour un thème large : un article par grande actualité récente, au lieu des phrases où le mot revient le plus."""
+    from src import dossier
+    sources = []
+    for a in (g[0] for g in dossier.actualites(dossier.articles_du_sujet(sujet), k)):
+        phrases = phrases_utiles(a)
+        entieres = [p for p in phrases if not re.search(r"(?:\.\.\.|…)$", p)] or phrases or [a["title"]]
+        sources.append({**{c: a[c] for c in ("id", "title", "source", "link", "day")},
+                        "passage": " ".join(entieres[:4]), "extrait": entieres[0]})
+    return sources
 
 
 def reponse_extractive(question: str, sources: list[dict]) -> str:
@@ -138,7 +157,8 @@ def repondre_a_tout(question: str, collecter):
 
 def repondre(question: str, k: int = 5, sujet: str | None = None):
     """Générateur d'événements : d'abord les sources, puis la réponse morceau par morceau."""
-    sources = chercher(question, k, sujet)
+    theme = est_un_theme(question)
+    sources = (sources_du_theme(question, k) if theme else []) or chercher(question, k, sujet)
     yield {"type": "sources", "sources": sources}
     if not sources:
         yield {"type": "texte", "texte": "Je n'ai aucun article sur ce sujet, donc je n'invente pas de réponse. "
@@ -165,5 +185,9 @@ def repondre(question: str, k: int = 5, sujet: str | None = None):
             if commence:
                 yield {"type": "fin", "mode": f"{llm.nom()} (réponse interrompue)"}
                 return
-    yield {"type": "texte", "texte": reponse_extractive(question, sources)}
+    if theme and "extrait" in sources[0]:
+        texte = "\n\n".join(f"{s['extrait']} [{i}]" for i, s in enumerate(sources[:3], 1))
+    else:
+        texte = reponse_extractive(question, sources)
+    yield {"type": "texte", "texte": texte}
     yield {"type": "fin", "mode": "extraits, sans LLM"}

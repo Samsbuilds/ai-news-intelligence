@@ -40,6 +40,8 @@ def nom() -> str:
 def embed(textes: list[str]) -> np.ndarray:
     """Renvoie une matrice (n_textes, dim) de vecteurs normalisés."""
     modele = _charger()
+    if not textes:
+        return np.zeros((0, 2048 if modele == "hachage" else 384), dtype=np.float32)
     if modele == "hachage":
         from sklearn.feature_extraction.text import HashingVectorizer
         propres = [" ".join(m for m in re.findall(r"\w+", t.lower()) if m not in VIDES) for t in textes]

@@ -1,6 +1,12 @@
 """Tests rapides, sans Internet ni LLM.  Lancement : python -m pytest tests -q"""
+import http.server
+import json
 import os
+import re
+import socket
 import tempfile
+import threading
+import time
 
 os.environ.update(LLM_PROVIDER="none", EMBEDDING_MODEL="hachage",
                   DB_FILE=os.path.join(tempfile.mkdtemp(), "test.db"))
@@ -8,7 +14,11 @@ os.environ.update(LLM_PROVIDER="none", EMBEDDING_MODEL="hachage",
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from src import agents, classifier, collector, evaluation, memoire, pipeline, rag  # noqa: E402
+import config  # noqa: E402
+import serveur  # noqa: E402
+from src import agents, classifier, collector, ecriture, evaluation, llm, memoire, pipeline, rag  # noqa: E402
+from src.nettoyage import phrases_utiles  # noqa: E402
+from src.summarizer import chiffres_opposes  # noqa: E402
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Flux test</title>
 <item><title>Titre A - Le Journal</title><description>&lt;b&gt;Résumé&lt;/b&gt; A</description>
@@ -182,6 +192,7 @@ def test_journal_avec_un_llm_simule(monkeypatch):
     threading.Thread(target=serveur.serve_forever, daemon=True).start()
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
     monkeypatch.setattr(config, "OLLAMA_MODEL", "faux")
+    monkeypatch.setattr(llm, "lent", lambda: False)  # un LLM rapide : il enquête et vérifie aussi
     monkeypatch.setattr(config, "OLLAMA_URL", f"http://127.0.0.1:{serveur.server_port}")
     evts = list(agents.preparer_journal())
     reponse = list(rag.repondre("Que disent les articles sur les puces ?"))
@@ -284,3 +295,176 @@ def test_exemples_melanges_nettoyes():
     memoire.ajouter([{**_article("Faux", "https://example.com/faux")}, _article("Vrai", "https://journal.fr/vrai")])
     pipeline._cache = None
     assert not [a for a in pipeline.etat()["articles"] if "example.com" in a["link"]]
+
+
+def _faux_gemini(monkeypatch, repondre):
+    """Un faux service Gemini : `repondre(modele, prompt)` donne (statut, texte)."""
+    demandes = []
+
+    class Faux(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            demandes.append((d["model"], self.headers["Authorization"]))
+            statut, texte = repondre(d["model"], d["messages"][-1]["content"])
+            self.send_response(statut)
+            self.end_headers()
+            if statut == 200:
+                for m in re.findall(r"\S+\s*", texte):
+                    self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': m}}]})}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+            else:
+                self.wfile.write(texte.encode())
+
+    serveur = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Faux)
+    threading.Thread(target=serveur.serve_forever, daemon=True).start()
+    monkeypatch.setattr(llm, "GEMINI_URL", f"http://127.0.0.1:{serveur.server_port}/")
+    monkeypatch.setattr(llm, "_pause", 0.0)
+    monkeypatch.setattr(llm, "ATTENTE", 0)
+    monkeypatch.setattr(llm, "alerte", "")
+    return demandes
+
+
+def test_cle_gemini_et_limite_gratuite(monkeypatch, vrais_articles):
+    client, etat = vrais_articles, {"statut": 400, "texte": '{"message": "Please pass a valid API key"}'}
+    demandes = _faux_gemini(monkeypatch, lambda m, p: (etat["statut"], etat["texte"]))
+    try:
+        r = client.post("/api/ia", json={"cle": "mauvaise"})
+        assert r.status_code == 400 and "pas acceptée" in r.json()["detail"] and not llm.cle()
+        etat.update(statut=200, texte="Les puces manquent. [1]")
+        r = client.post("/api/ia", json={"cle": "secret-123"})
+        assert r.json()["nom"] == "gemini-3.8-flash" and "secret" not in r.text and demandes[-1][1] == "Bearer secret-123"
+        assert list(rag.repondre("Que disent les amateurs de football ?"))[-1]["mode"] == "gemini-3.8-flash"
+        # Limite atteinte sur les deux modèles : la réponse arrive quand même, sans LLM, et on le dit
+        etat.update(statut=429, texte='{"message": "Quota exceeded per day"}')
+        assert list(rag.repondre("Que disent les amateurs de football ?"))[-1]["mode"] == "extraits, sans LLM"
+        assert "limite gratuite" in client.get("/api/ia").json()["alerte"] and not llm.is_available()
+    finally:
+        client.delete("/api/ia")
+    assert not llm.cle()
+
+
+def test_phrases_pratiques_et_dates_ecartees():
+    a = {"title": "La meilleure pizza est à Londres", "summary": "", "content":
+         "La meilleure pizza est à Londres Le classement a livré son verdict hier soir depuis Naples devant les chefs.\n"
+         "Voir cette publication sur Instagram - 61, rue des Martyrs - Horaires - lundi 12h - 14h30, 19h - 22h30.\n"
+         "De l'arrivée du gouvernement aux inondations, en passant par les tensions et les performanc ..."}
+    assert phrases_utiles(a) == ["Le classement a livré son verdict hier soir depuis Naples devant les chefs."]
+    sources = [{"source": s, "summary": t, "content": "", "title": ""} for s, t in [
+        ("A", "La finale aura lieu le 3 décembre à Rabat."), ("B", "La banque a annoncé le 28 décembre un prix."),
+        ("C", "Le séisme a fait 12 morts dans la région."), ("D", "Le séisme a fait 15 morts dans la région.")]]
+    assert [(o["a"]["source"], o["b"]["source"]) for o in chiffres_opposes(sources)] == [("C", "D")]
+
+
+@pytest.fixture
+def vrais_articles(monkeypatch):
+    """Deux sujets collectés, « Pizza » puis « Football », dans une mémoire à part."""
+    monkeypatch.setattr(config, "DB_FILE", os.path.join(tempfile.mkdtemp(), "vrai.db"))
+    pipeline.oublier_le_calcul()
+    base = {"content": "", "published": "2026-12-28", "day": "2026-12-28", "category": "Sport", "sentiment": "neutre", "sentiment_score": 0.0}
+    memoire.ajouter([{**base, "id": i, "topic": t, "title": f"{t} : nouvelle numéro {i} de la semaine", "source": f"Journal {i}",
+                      "link": f"https://journal.fr/{t}/{i}", "summary": f"Les amateurs de {t} suivent la nouvelle numéro {i} avec une grande attention."}
+                     for t in ("Pizza", "Football") for i in range(12)])
+    monkeypatch.setattr(pipeline, "collecter", lambda *a, **k: iter(()))
+    monkeypatch.setattr(pipeline, "enrichir", lambda *a: 0)
+    yield TestClient(serveur.app)
+    pipeline.oublier_le_calcul()
+
+
+def _evenements(r):
+    return [json.loads(x[6:]) for x in r.text.split("\n") if x.startswith("data: ")]
+
+
+def test_journal_et_dossier_sur_un_seul_sujet_puis_historique(vrais_articles):
+    client = vrais_articles
+    journal = _evenements(client.get("/api/redaction", params={"sujet": "Football"}))[-1]
+    assert journal["type"] == "journal" and journal["articles"] and journal["sujet"] == "Football"
+    assert all("Football" in s["title"] for a in journal["articles"] for s in a["sources"])
+    dossier = _evenements(client.get("/api/dossier", params={"sujet": "Pizza"}))[-1]["dossier"]
+    assert all("Pizza" in s["title"] for a in dossier["articles"] for s in a["sources"])
+    for doc in (journal, dossier):
+        assert client.post("/api/pdf", json=doc).content[:5] == b"%PDF-"
+
+    lignes = {x["nom"]: x for x in client.get("/api/historique").json()}
+    assert [len(lignes[n]["documents"]) for n in ("Football", "Pizza")] == [1, 1] and lignes["Pizza"]["articles"] == 12
+    numero = lignes["Football"]["documents"][0]["id"]
+    assert client.get(f"/api/document/{numero}").json()["contenu"]["sujet"] == "Football"
+    client.delete(f"/api/document/{numero}")
+    assert client.get(f"/api/document/{numero}").status_code == 404
+    client.delete("/api/sujet/pizza")
+    assert {a["topic"] for a in client.get("/api/etat").json()["articles"]} == {"Football"}
+
+
+def test_collecte_malgre_des_sites_muets(monkeypatch):
+    """Des sites acceptent la connexion mais ne répondent jamais : la collecte garde les titres et finit vite."""
+    muet = socket.create_server(("127.0.0.1", 0), backlog=50)
+    port = muet.getsockname()[1]
+    arts = [{"title": f"Volcan {i} en éruption", "summary": "", "content": "", "source": f"S{i}", "link": f"http://127.0.0.1:{port}/{i}",
+             "published": "2026-12-28", "day": "2026-12-28"} for i in range(12)]
+    monkeypatch.setattr(collector, "fetch_feed", lambda u, *a, **k: [dict(a) for a in arts])
+    debut = time.monotonic()
+    trouves = collector.collect("volcan", log=lambda t: None)
+    muet.close()
+    assert len(trouves) == 12 and time.monotonic() - debut < 25
+
+
+def test_collectes_comparaison_et_modification(monkeypatch, vrais_articles):
+    client = vrais_articles
+    # Une collecte se crée tout de suite, sans doublon de nom, et garde ce qu'on y range
+    c = client.post("/api/collectes", json={"nom": "Réseaux sociaux"}).json()["id"]
+    assert client.post("/api/collectes", json={"nom": " reseaux  sociaux "}).json()["id"] == c
+    assert client.post("/api/collectes", json={"nom": "  "}).status_code == 400
+    duo = _evenements(client.get("/api/dossier", params={"sujet": "Pizza", "contre": "Football"}))[-1]["dossier"]
+    assert [a["titre"] for a in duo["articles"]] == ["Pizza", "Football"] and [x["articles"] for x in duo["chiffres"]] == [12, 12]
+    corps = {"type": "dossier", "titre": duo["titre"], "contenu": duo}
+    assert client.post(f"/api/collectes/{c}", json=corps).json()["nouveau"]
+    assert not client.post(f"/api/collectes/{c}", json=corps).json()["nouveau"]
+    range_ = client.get("/api/collectes").json()[0]["articles"][0]["id"]
+    assert client.get(f"/api/collectes/article/{range_}").json()["contenu"] == duo
+    assert client.post("/api/pdf", json=duo).content[:5] == b"%PDF-"
+    client.delete(f"/api/collectes/{c}")
+    assert client.get("/api/collectes").json() == [] and client.get(f"/api/collectes/article/{range_}").status_code == 404
+
+    # Sans IA, modifier est refusé avec une explication
+    assert "Branche une IA" in _evenements(client.post("/api/modifier", json={"doc": duo, "consigne": "plus court"}))[-1]["texte"]
+    monkeypatch.setattr(llm, "ATTENTE", 0)
+    reponses = {"radio": "[]", "JSON": "{}", "Traduis": "جديد كرة القدم هذا الأسبوع", "arabe": "يتابع عشاق كرة القدم الخبر باهتمام كبير. [1]"}
+    _faux_gemini(monkeypatch, lambda m, p: (200, next((r for k, r in reponses.items() if k in p), "Les amateurs suivent la nouvelle. [1]")))
+    try:
+        client.post("/api/ia", json={"cle": "k"})
+        ar = _evenements(client.get("/api/dossier", params={"sujet": "Football", "style": "courte", "langue": "ar"}))[-1]["dossier"]
+        assert ar["langue"] == "ar" and "كرة" in ar["articles"][0]["texte"] and "كرة" in ar["articles"][0]["titre"]
+        assert client.post("/api/pdf", json=ar).content[:5] == b"%PDF-"
+        fr = _evenements(client.post("/api/modifier", json={"doc": ar, "consigne": "remets-le en français"}))[-1]["dossier"]
+        assert fr["langue"] == "fr" and fr["articles"][0]["texte"].startswith("Les amateurs")
+        post = _evenements(client.get("/api/dossier", params={"sujet": "Football", "style": "instagram"}))[-1]["dossier"]
+        assert len(post["articles"]) == 1 and "#Football" in post["articles"][0]["texte"]
+    finally:
+        client.delete("/api/ia")
+
+
+def test_une_ia_qui_ne_prouve_rien_ne_bloque_pas_le_journal(monkeypatch, vrais_articles):
+    client = vrais_articles
+    for reponse in ("Les martiens ont gagné 987 matchs contre Atlantis. [1]", "[1]", "..."):
+        _faux_gemini(monkeypatch, lambda m, p: (200, "{}" if "JSON" in p else reponse))
+        monkeypatch.setattr(llm, "lent", lambda: True)
+        try:
+            client.post("/api/ia", json={"cle": "k"})
+            fin = _evenements(client.get("/api/redaction", params={"sujet": "Football"}))[-1]
+            assert fin["type"] == "journal" and fin["articles"] and all(a["mode"] is None for a in fin["articles"])
+            fin = _evenements(client.get("/api/dossier", params={"sujet": "Football"}))[-1]
+            assert fin["dossier"]["articles"]
+        finally:
+            client.delete("/api/ia")
+
+
+def test_mise_en_forme_des_petits_modeles():
+    assert ecriture.propre("[1] Le volcan fume. [2] La lave coule.") == "Le volcan fume. [1] La lave coule. [2]"
+    assert ecriture.propre("**Gras** ici. [1, 2]") == "Gras ici. [1] [2]"
+    assert ecriture.bonne_langue("The volcano is in the news", "en") and not ecriture.bonne_langue("Le volcan est dans la presse", "en")
+    source = {"id": 1, "title": "Le volcan projette de la lave à 200 mètres", "summary": "Le volcan projette de la lave à 200 mètres.", "content": "", "source": "A"}
+    phrases = list(agents.verifier("Le volcan projette de la lave à 200 mètres. [1] Le volcan projette de la lave à 900 mètres. [1] "
+                                   "Le volcan projette de la lave comme la tour Eiffel. [1]", [source], False, redige=True))[-1]["phrases"]
+    assert [p["ok"] for p in phrases] == [True, False, False]

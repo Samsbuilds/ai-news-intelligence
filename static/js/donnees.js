@@ -27,8 +27,8 @@ export async function lireEtat() {
 }
 
 // Lit un flux d'événements envoyé par le serveur (Server-Sent Events)
-async function* flux(url) {
-  const r = await fetch(url);
+async function* flux(url, options) {
+  const r = await fetch(url, options);
   if (!r.ok) throw new Error(`Erreur du serveur (${r.status})`);
   const lecteur = r.body.getReader(), texte = new TextDecoder();
   let reste = '';
@@ -48,17 +48,40 @@ async function* flux(url) {
 
 export const collecter = (sujet, exemple) => flux(`api/collecte?sujet=${encodeURIComponent(sujet)}&demo=${exemple}`);
 export const demander = q => (demo ? demanderEnLigne(q) : flux(`api/question?q=${encodeURIComponent(q)}`));
+export const dossier = choix => flux(`api/dossier?${new URLSearchParams(choix)}`);
+const enJson = corps => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corps) });
+export const modifier = (doc, consigne) => flux('api/modifier', enJson({ doc, consigne }));
+export const expliquer = (mot, contexte, langue) => appel('expliquer', enJson({ mot, contexte, langue }));
 /** Le journal en PDF, fabriqué par le serveur (src/rapport.py). */
 export async function pdf(journal) {
   const r = await fetch('api/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(journal) });
   if (!r.ok) throw new Error(`Erreur du serveur (${r.status})`);
   return r.blob();
 }
-export const rediger = () => (demo ? redigerEnLigne() : flux('api/redaction'));
+export const rediger = (sujet, choix) => (demo ? redigerEnLigne(sujet) : flux(`api/redaction?${new URLSearchParams({ sujet, ...choix })}`));
+const appel = async (chemin, options) => {
+  const r = await fetch(`api/${chemin}`, options);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Erreur du serveur (${r.status})`);
+  return r.json();
+};
+export const historique = () => appel('historique');
+export const lireDocument = id => appel(`document/${id}`);
+export const demanderSur = (q, sujet) => flux(`api/question?q=${encodeURIComponent(q)}&sujet=${encodeURIComponent(sujet)}`);
+const poster = (chemin, corps) => appel(chemin, enJson(corps));
+export const lireCollectes = () => appel('collectes');
+export const creerCollecte = nom => poster('collectes', { nom });
+export const ranger = (id, article) => poster(`collectes/${id}`, article);
+export const lireRange = id => appel(`collectes/article/${id}`);
+export const quelleIa = () => appel('ia');
+export const brancherIa = cle => poster('ia', { cle });
+export const effacer = chemin => appel(chemin, { method: 'DELETE' });
 
-async function* redigerEnLigne() {
+async function* redigerEnLigne(sujet) {
   await pret;
-  if (branche() && !estFictif(etat)) yield* preparerJournal(etat, (q, k) => chercher(q, k).map(x => x[0]));
+  const pris = new Set(etat.articles.filter(a => !sujet || a.topic === sujet).map(a => a.id));
+  const garde = !sujet ? etat : { ...etat, articles: etat.articles.filter(a => pris.has(a.id)),
+    evenements: etat.evenements.map(e => ({ ...e, articles: e.articles.filter(i => pris.has(i)) })).filter(e => e.articles.length) };
+  if (branche() && !estFictif(etat)) yield* preparerJournal(garde, (q, k) => chercher(q, k).map(x => x[0]).filter(a => pris.has(a.id)));
   else if (etat.redaction) yield* etat.redaction;
   else throw new Error('Claude est nécessaire pour préparer le journal avec de vrais articles.');
 }

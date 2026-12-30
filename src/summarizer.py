@@ -1,6 +1,7 @@
 """Étapes 4 et 5 : résumé multi-documents et détection des divergences."""
 import re
 from src import llm
+from src.evaluation import _words
 
 
 def _format_sources(cluster: list[dict]) -> str:
@@ -31,24 +32,32 @@ def summarize_cluster(cluster: list[dict], use_llm: bool = True) -> dict:
 CHIFFRE = re.compile(r"(\d+(?:[ \u202f]\d{3})*(?:,\d+)?)\s*(%|millions?|milliards?)?\s*(?:d'|de |des |du )?\s*([a-zàâçéèêîôû-]{3,})")
 
 
+MOIS = set("janvier février mars avril mai juin juillet août septembre octobre novembre décembre "
+           "an année jour mois semaine lundi mardi mercredi jeudi vendredi samedi dimanche heure min minute".split())
+
+
 def chiffres(texte: str) -> list[tuple[str, str, str]]:
     """Chiffres du texte avec leur unité : « 35 millions d'euros » donne ("millions euros", "35", extrait)."""
     trouves = []
     for m in CHIFFRE.finditer(texte):
+        if m[3] in MOIS or m[3].rstrip("s") in MOIS or re.fullmatch(r"(?:19|20)\d\d", m[1]):
+            continue  # une date ou une heure n'est pas un chiffre à comparer
         unite = f"{(m[2] or '').rstrip('s')} {m[3].rstrip('s')}".strip()
         trouves.append((unite, m[1].replace("\u202f", " "), m[0].strip()))
     return trouves
 
 
 def chiffres_opposes(cluster: list[dict]) -> list[dict]:
-    """Même unité, valeurs différentes, dans deux journaux différents : un désaccord possible."""
+    """Même unité, valeurs différentes, dans deux journaux différents, et des phrases qui parlent de la même chose."""
     vus, opposes = {}, []
     for a in cluster:
-        for unite, valeur, extrait in chiffres(f"{a.get('summary', '')} {a.get('content', '')}"):
-            for autre_valeur, autre_extrait, b in vus.get(unite, []):
-                if autre_valeur != valeur and b["source"] != a["source"]:
-                    opposes.append({"unite": unite, "a": b, "extrait_a": autre_extrait, "b": a, "extrait_b": extrait})
-            vus.setdefault(unite, []).append((valeur, extrait, a))
+        for phrase in re.split(r"(?<=[.!?…])\s+|\n", f"{a.get('summary', '')} {a.get('content', '')}"):
+            for unite, valeur, extrait in chiffres(phrase):
+                contexte = _words(phrase) - _words(extrait)
+                for autre_valeur, autre_extrait, b, autre_contexte in vus.get(unite, []):
+                    if autre_valeur != valeur and b["source"] != a["source"] and len(contexte & autre_contexte) >= 3:
+                        opposes.append({"unite": unite, "a": b, "extrait_a": autre_extrait, "b": a, "extrait_b": extrait})
+                vus.setdefault(unite, []).append((valeur, extrait, a, contexte))
     uniques = {}
     for o in opposes:
         uniques.setdefault(o["unite"], o)

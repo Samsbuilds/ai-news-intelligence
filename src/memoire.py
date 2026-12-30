@@ -31,6 +31,23 @@ def _db():
     return db
 
 
+CLASSEMENT = 2  # à augmenter quand les thèmes de classifier.py changent
+
+
+def reclasser(categories):
+    """Une seule fois après une mise à jour : remet les anciens articles dans les nouveaux thèmes."""
+    with _verrou, _db() as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] >= CLASSEMENT:
+            return
+        lignes = db.execute("SELECT article_id, vecteur FROM passages WHERE rang=0 AND modele=? AND article_id IN "
+                            "(SELECT id FROM articles WHERE link NOT LIKE 'https://example.com/%')", [nom()]).fetchall()
+        if lignes and nom() != "hachage de n-grammes":
+            v = np.stack([np.frombuffer(x["vecteur"], dtype=np.float32) for x in lignes])
+            db.executemany("UPDATE articles SET category=? WHERE id=?", [(c, x["article_id"]) for c, x in zip(categories(v), lignes)])
+        db.execute(f"PRAGMA user_version={CLASSEMENT}")
+        return bool(lignes)
+
+
 def decouper(texte: str, taille: int = 700) -> list[str]:
     """Découpe un texte en passages d'environ `taille` caractères, sans couper les phrases."""
     passages, courant = [], ""

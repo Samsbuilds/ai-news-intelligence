@@ -18,7 +18,7 @@ ENTETES = {"User-Agent": "Mozilla/5.0 (projet etudiant; lecture de flux RSS)"}
 
 # Pages de résultats et banques d'images que Bing glisse parmi les articles
 PAS_UN_ARTICLE = re.compile(r"afficher les résultats photos|toutes les actualités et articles récents autour|banque d.images"
-                            r"|stock (?:illustrations|photos)|libres? de droits?", re.I)
+                            r"|toute l.actu en direct|actualités? en direct \||stock (?:illustrations|photos)|libres? de droits?", re.I)
 
 
 def clean_html(texte: str) -> str:
@@ -42,9 +42,10 @@ def _lien_direct(lien: str) -> str:
 
 def fetch_feed(url: str, limit: int = 30) -> list[dict]:
     if url.startswith("http"):
-        reponse = requests.get(url, headers=ENTETES, timeout=12)
-        reponse.raise_for_status()
-        feed = feedparser.parse(reponse.content)
+        page = _telecharger(url, 12, html_seulement=False)
+        if not page:
+            raise requests.Timeout("flux trop lent")
+        feed = feedparser.parse(page)
     else:
         feed = feedparser.parse(url)
     resultat = []
@@ -92,12 +93,12 @@ def texte_complet(article: dict) -> str:
         return ""
 
 
-def _telecharger(lien: str, duree: float = 8, taille: int = 3_000_000) -> bytes:
+def _telecharger(lien: str, duree: float = 8, taille: int = 3_000_000, html_seulement: bool = True) -> bytes:
     """Une page web, avec une limite de temps et de taille : une vidéo ou un site lent ne bloque pas la collecte."""
     fin, morceaux, total = time.monotonic() + duree, [], 0
     with requests.get(lien, headers=ENTETES, timeout=5, stream=True) as r:
         r.raise_for_status()
-        if "html" not in r.headers.get("Content-Type", "html"):
+        if html_seulement and "html" not in r.headers.get("Content-Type", "html"):
             return b""
         for m in r.iter_content(65536):
             morceaux.append(m)

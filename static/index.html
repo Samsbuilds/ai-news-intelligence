@@ -15,12 +15,25 @@
 <header>
   <h1>AI News Intelligence</h1>
   <p id="resume">Chargement de la galaxie</p>
+  <p id="legende">Une étoile est un article. Sa couleur est son thème. Les étoiles proches parlent de la même chose.</p>
 </header>
 <nav id="menu" aria-label="Pages">
   <a href="#galaxie">Galaxie</a>
   <a href="#redaction">Rédaction</a>
+  <a href="#collectes">Collectes</a>
+  <a href="#historique">Historique</a>
   <a href="#labo">Labo</a>
 </nav>
+
+<search id="recherche">
+  <form id="question">
+    <input id="q" autocomplete="off" placeholder="Cherche un sujet ou pose une question" aria-label="Ton sujet ou ta question">
+    <button type="button" id="micro" aria-pressed="false" aria-label="Dicter le sujet au micro" title="Dicter le sujet au micro"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+    <button>Chercher</button>
+  </form>
+  <p id="messageMicro" role="status" hidden></p>
+  <div id="suggestions"></div>
+</search>
 
 <nav id="themes" aria-label="Filtrer par thème"></nav>
 
@@ -30,11 +43,6 @@
 </aside>
 
 <footer>
-  <div id="suggestions"></div>
-  <form id="question">
-    <input id="q" autocomplete="off" placeholder="Un sujet ou une question" aria-label="Ta question">
-    <button>Chercher</button>
-  </form>
   <div id="jours" role="group" aria-label="Choisir un jour"></div>
 </footer>
 
@@ -42,7 +50,13 @@
   <section class="accueil">
     <h2>Quatre agents préparent ton journal</h2>
     <p>Ils cherchent dans la galaxie, écrivent, se contrôlent et se corrigent devant toi.</p>
-    <button id="lancerRedaction" class="plein">Préparer le journal</button>
+    <form id="choixSujet">
+      <label for="sujetJournal">De quoi parle ton journal ?</label>
+      <div class="saisie"><input id="sujetJournal" autocomplete="off" maxlength="120" placeholder="Un sujet, ancien ou nouveau"><button id="lancerRedaction">Préparer le journal</button></div>
+      <div id="optionsJournal"></div>
+      <div id="anciensSujets"></div>
+      <button type="button" id="revoir" hidden>Revoir le dernier journal</button>
+    </form>
   </section>
   <section class="travail">
     <ol id="equipe"></ol>
@@ -52,30 +66,26 @@
     <button id="passer">Aller plus vite</button>
   </section>
   <section class="papier travail" id="copie">
+    <button class="croix" id="quitterSeance" aria-label="Arrêter et choisir un autre sujet" title="Arrêter et choisir un autre sujet">×</button>
     <h2 id="titreSujet"></h2>
     <p id="feuille"></p>
   </section>
   <section class="papier" id="journal">
+    <button class="croix" id="quitterJournal" aria-label="Fermer le journal" title="Fermer le journal">×</button>
     <div id="une"></div>
-    <button id="relancer">Refaire le journal</button>
+    <button id="relancer">Faire un autre journal</button>
   </section>
 </main>
 
+<main id="dossier"></main>
+
+<main id="collectes"></main>
+
+<main id="historique"></main>
+
 <main id="labo"></main>
 
-<dialog id="collecte">
-  <form method="dialog" id="formCollecte">
-    <h2>Nouvelle collecte</h2>
-    <p>Choisis un sujet. Les articles trouvés rejoignent la galaxie et y restent.</p>
-    <input id="sujet" value="intelligence artificielle" aria-label="Sujet">
-    <ol id="etapes"></ol>
-    <div>
-      <button type="submit" id="lancer">Lancer</button>
-      <button type="button" id="demo">Articles d'exemple</button>
-      <button type="button" id="annuler">Fermer</button>
-    </div>
-  </form>
-</dialog>
+<dialog id="ia"></dialog>
 
 <script type="module" src="js/app.js"></script>
 </body>

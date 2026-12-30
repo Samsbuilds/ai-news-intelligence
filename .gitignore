@@ -19,3 +19,4 @@ reports/*
 .idea/
 data/memoire.db*
 data/modele/
+data/ia.json

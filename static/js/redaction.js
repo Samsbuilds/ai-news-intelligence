@@ -1,6 +1,8 @@
 // La salle de rédaction : affiche en direct le travail des quatre agents (voir src/agents.py).
-import { $, h, pause, jourLong, avecCitations, pluriel } from './outils.js';
-import { rediger, demo, pdf } from './donnees.js';
+import { $, h, pause, jourLong, avecCitations, pluriel, docSeul, nomFichier } from './outils.js';
+import { rediger, demo } from './donnees.js';
+import { rangeesDeChoix } from './options.js';
+import { lecteur, taire } from './lecteur.js';
 
 const AGENTS = {
   chef: ['Rédacteur en chef', 'choisit et valide'],
@@ -10,7 +12,9 @@ const AGENTS = {
 };
 const calme = matchMedia('(prefers-reduced-motion:reduce)').matches;
 
-export function creerRedaction({ galaxie, ouvrirArticle, estFictif, pret }) {
+export function creerRedaction({ galaxie, ouvrirArticle, estFictif, pret, sujets, galaxieChangee, reglerIa, ouvrirSeul }) {
+  const options = demo ? null : rangeesDeChoix(reglerIa);
+  if (options) $('optionsJournal').replaceChildren(options.zone);
   let seance = 0, vite = false, fini = false;
   $('equipe').replaceChildren(...Object.entries(AGENTS).map(([cle, [nom, role]]) => {
     const e = h('li', {}, h('i'), h('b', { textContent: nom }), h('span', { textContent: role }));
@@ -19,7 +23,14 @@ export function creerRedaction({ galaxie, ouvrirArticle, estFictif, pret }) {
   }));
   const visible = () => document.body.dataset.vue === 'redaction' && !document.hidden;
   // Page quittée ou onglet caché : les agents continuent, sans les pauses. Le journal est prêt au retour.
-  const attendre = ms => (vite || !visible() ? null : pause(calme ? ms / 2 : ms));
+  // Si l'ordinateur ou l'IA a pris du retard, les pauses sautent jusqu'à 3 secondes pour le rattraper.
+  let horloge = 0;
+  const attendre = ms => {
+    if (vite || !visible()) return null;
+    const t = performance.now();
+    horloge = Math.max(horloge, t - 3000) + (calme ? ms / 2 : ms) * 0.6;
+    return horloge > t ? pause(horloge - t) : null;
+  };
   const menu = document.querySelector('#menu a[href="#redaction"]');
   const actif = cle => { for (const e of $('equipe').children) e.classList.toggle('actif', e.dataset.agent === cle); };
   const ajouter = (cle, ...contenu) => {
@@ -30,23 +41,53 @@ export function creerRedaction({ galaxie, ouvrirArticle, estFictif, pret }) {
   };
   const montrer = ids => { if (ids?.length && visible()) { galaxie.allumer(ids, ids); galaxie.approcher(ids, 60, false); } };
 
-  async function lancer() {
+  // ---------- Choix du sujet ----------
+  let choisi = '';
+  function proposer() {
+    const liste = sujets().slice(0, 6), boutons = liste.map(s => [s.nom, s.nom]);
+    if (liste.length !== 1) boutons.push([demo && !liste.length ? "Articles d'exemple" : 'Tous mes sujets', '']);
+    $('choixSujet').querySelector('.saisie').hidden = demo;
+    $('anciensSujets').replaceChildren(...boutons.map(([nom, valeur]) => h('button', { type: 'button', textContent: nom, onclick: () => lancer(valeur) })));
+  }
+  $('choixSujet').onsubmit = e => {
+    e.preventDefault();
+    const s = $('sujetJournal').value.trim();
+    if (s) lancer(s); else $('sujetJournal').focus();
+  };
+  function accueil() {
+    seance++; // arrête la séance en cours
+    taire();
+    actif(null);
+    proposer();
+    $('redaction').dataset.etat = 'accueil';
+    if (visible()) { galaxie.allumer(null); galaxie.vue(); }
+  }
+  $('quitterSeance').onclick = $('quitterJournal').onclick = accueil;
+  $('revoir').onclick = () => { $('redaction').dataset.etat = 'journal'; };
+
+  async function lancer(sujet = choisi) {
+    choisi = sujet;
     const moi = ++seance;
     vite = fini = false;
     delete menu.dataset.pret;
     $('avancement').textContent = 'Le journal à écouter arrive à la fin de la séance.';
     $('fil').replaceChildren();
-    $('feuille').replaceChildren();
-    $('titreSujet').textContent = 'Conférence de rédaction';
+    actif('chef');
+    ajouter('chef', 'Je réunis les articles. Un instant.');
+    $('modeRedaction').textContent = '';
+    $('feuille').replaceChildren('Les agents se réunissent. L\'article va s\'écrire ici.');
+    $('titreSujet').textContent = sujet ? sujet[0].toUpperCase() + sujet.slice(1) : 'Conférence de rédaction';
     $('redaction').dataset.etat = 'travail';
     let sources = [], feuille = '';
     try {
       await pret(); // la galaxie doit être chargée
-      for await (const e of rediger()) {
+      for await (const e of rediger(sujet, options?.lire())) {
         if (moi !== seance) return;
         if (e.type === 'debut') {
           $('modeRedaction').textContent = `${demo && !e.mode ? "Rejeu d'une séance enregistrée. " : ''}${e.mode ? `Agents pilotés par ${e.mode}.` : 'Agents sans LLM : ils suivent des règles.'}`;
-        } else if (e.type === 'dit') {
+        } else if (e.type === 'etape') $('avancement').textContent = e.texte;
+        else if (e.type === 'galaxie') await galaxieChangee();
+        else if (e.type === 'dit') {
           actif(e.agent);
           ajouter(e.agent, e.texte);
           montrer(e.ids);
@@ -102,114 +143,53 @@ export function creerRedaction({ galaxie, ouvrirArticle, estFictif, pret }) {
       if (moi === seance) ajouter('chef', `La séance s'est arrêtée. ${err.message}`);
     }
     if (moi !== seance || fini) return;
+    proposer();
     $('redaction').dataset.etat = 'arret';
-    $('avancement').textContent = "Le journal n'est pas terminé. Clique sur « Préparer le journal » pour recommencer.";
+    $('avancement').textContent = "Le journal n'est pas terminé. Choisis un sujet pour recommencer.";
   }
 
   // ---------- Le journal final ----------
   function journal(e) {
     taire();
     $('redaction').dataset.etat = 'journal';
+    $('revoir').hidden = false;
     if (visible()) { galaxie.allumer(null); galaxie.vue(); }
     if (!e.articles.length) {
       $('une').replaceChildren(h('h2', { textContent: 'Aucun article publié' }), h('p', { textContent: "Le vérificateur n'a trouvé assez de preuves pour aucun sujet." }));
       return;
     }
+    const sens = langue => ({ lang: langue || 'fr', dir: langue === 'ar' ? 'rtl' : 'ltr' });
+    const seulDe = a => docSeul(a.titre, a.categorie, a.texte, a.sources, 'article', a.langue);
     const article = a => h('article', {},
       h('p', { className: 'meta', textContent: a.categorie }),
-      h('h3', { textContent: a.titre }),
-      h('p', {}, ...avecCitations(a.texte, a.sources, ouvrirArticle)),
-      h('p', { className: 'meta', textContent: `Fidélité aux sources : ${Math.round(a.fidelite * 100)} %. ${a.corrections ? `${pluriel(a.corrections, 'correction')} avant publication.` : 'Validé au premier jet.'}` }),
-      h('ol', {}, ...a.sources.map(s => h('li', {}, h('button', { textContent: s.title, onclick: () => ouvrirArticle(s.id) }), ` ${s.source}`))));
-    $('une').replaceChildren(
-      h('p', { className: 'bandeau' }, h('span', { textContent: jourLong(e.date) }), estFictif() && h('span', { textContent: 'Articles fictifs' })),
+      h('h3', { textContent: a.titre, ...sens(a.langue) }),
+      h('p', { className: 'corps', ...sens(a.langue) }, ...avecCitations(a.texte, a.sources, ouvrirArticle)),
+      h('p', { className: 'meta', textContent: `${a.fidelite == null ? '' : `Fidélité aux sources : ${Math.round(a.fidelite * 100)} %. `}${a.coherence == null ? '' : `Dans le sujet : ${Math.round(a.coherence * 100)} %. `}${a.corrections ? `${pluriel(a.corrections, 'correction')} avant publication.` : 'Validé au premier jet.'}` }),
+      h('ol', {}, ...a.sources.map(s => h('li', {}, h('button', { textContent: s.title, onclick: () => ouvrirArticle(s.id) }), ` ${s.source}`))),
+      !demo && lecteur(seulDe(a), "l'article", nomFichier(a.titre), 'article', a.titre),
+      !demo && h('button', { className: 'lien', textContent: "Ouvrir et modifier l'article", onclick: () => ouvrirSeul(seulDe(a)) }));
+    $('une').replaceChildren(...[
+      h('p', { className: 'bandeau' }, h('span', { textContent: `${jourLong(e.date)}${e.sujet ? `. Sujet : ${e.sujet}` : ''}` }), estFictif() && h('span', { textContent: 'Articles fictifs' })),
       h('h2', { textContent: "L'Édition du jour" }),
-      h('div', { className: 'lecteur' }, h('button', { id: 'ecouter', textContent: 'Écouter le journal', onclick: () => ecouter(e.audio) }), !demo && h('button', { id: 'pdf', textContent: 'Télécharger en PDF', onclick: () => telecharger(e) }), h('p', { id: 'soustitre', textContent: 'Deux présentateurs, avec les voix de ton appareil.' })),
-      h('div', { className: 'colonnes' }, ...e.articles.map(article)));
+      lecteur(e, 'le journal', `journal-${e.date}`, 'journal', `Journal du ${jourLong(e.date)}${e.sujet ? ` : ${e.sujet}` : ''}`),
+      e.alerte && h('p', { className: 'alerte', textContent: e.alerte }),
+      !demo && !e.mode && h('p', { className: 'sansIa' }, e.alerte ? 'En attendant, ces textes sont des phrases recopiées des articles. ' : 'Sans IA branchée, ces textes sont des phrases recopiées des articles. ', h('button', { className: 'lien', textContent: 'Brancher une IA', onclick: reglerIa })),
+      e.mode && h('p', { className: 'sansIa', textContent: `Rédigé par ${e.mode}, puis vérifié.${/^gemini|^claude|^gpt/.test(e.mode) ? '' : ' Ce petit modèle local peut se tromper : relis avant de rendre.'}` }),
+      h('div', { className: 'colonnes' }, ...e.articles.map(article))].filter(Boolean));
     $('journal').scrollTop = 0;
   }
 
-  async function telecharger(e) {
-    const b = $('pdf');
-    b.disabled = true;
-    b.textContent = 'Fabrication du PDF';
-    try {
-      const url = URL.createObjectURL(await pdf(e));
-      h('a', { href: url, download: `journal-${e.date}.pdf` }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      $('soustitre').textContent = 'Le PDF est dans tes téléchargements.';
-    } catch (err) { $('soustitre').textContent = `Le PDF n'a pas pu être fait. ${err.message}`; }
-    b.disabled = false;
-    b.textContent = 'Télécharger en PDF';
-  }
-
-  // ---------- Journal audio : deux voix de synthèse du navigateur ----------
-  let lecture = 0, arreterVoix = () => {};
-  function taire() {
-    lecture++;
-    arreterVoix();
-    arreterVoix = () => {};
-    self.speechSynthesis?.cancel();
-    if ($('ecouter')) $('ecouter').textContent = 'Écouter le journal';
-  }
-  // Page en ligne : voix de Claude si elles sont disponibles
-  async function parler(lignes, moi) {
-    const tts = demo && await self.claude?.use('tts');
-    if (!tts) return false;
-    if (moi !== lecture) return true;
-    $('ecouter').textContent = 'Arrêter';
-    arreterVoix = () => tts.stop();
-    tts.onLine(({ id }) => { if (moi === lecture && lignes[id]) $('soustitre').textContent = lignes[id].texte; });
-    try {
-      await tts.speak(lignes.map((l, id) => ({ id: String(id), text: l.texte, voice: l.voix ? 'airy' : 'rounded' })), { language: 'fr' });
-      if (moi === lecture) { taire(); $('soustitre').textContent = 'Fin du journal.'; }
-      return true;
-    } catch (e) {
-      if (moi !== lecture) return true;
-      arreterVoix = () => {};
-      return e.code === 'viewer_stopped';
-    }
-  }
-  async function ecouter(lignes) {
-    if ($('ecouter').textContent === 'Arrêter') { taire(); return; }
-    taire();
-    const moi = lecture;
-    if (await parler(lignes, moi)) return;
-    const voix = (self.speechSynthesis?.getVoices() || []).filter(v => v.lang.replace('_', '-').startsWith('fr'));
-    // Les voix « naturelles » d'abord, et deux voix différentes si possible
-    voix.sort((a, b) => /natural|premium|enhanced|siri/i.test(b.name) - /natural|premium|enhanced|siri/i.test(a.name));
-    const duo = [voix[0], voix.find(v => v.name.split(' ')[0] !== voix[0]?.name.split(' ')[0] && v.lang === voix[0]?.lang) || voix[1] || voix[0]];
-    if (!self.speechSynthesis) { $('soustitre').textContent = 'Ce navigateur ne sait pas lire à voix haute.'; return; }
-    $('ecouter').textContent = 'Arrêter';
-    if (!voix.length) $('soustitre').textContent = "Aucune voix française sur cet ordinateur : l'accent sera étrange.";
-    // Chrome se coupe sur les longues phrases : on les découpe aux virgules
-    lignes = lignes.flatMap(l => (l.texte.match(/.{1,170}(?:[,;:.!?…]\s|\s|$)/g) || [l.texte]).map(texte => ({ ...l, texte: texte.trim() }))).filter(l => l.texte);
-    const dire = i => {
-      if (moi !== lecture) return;
-      if (i >= lignes.length) { taire(); $('soustitre').textContent = 'Fin du journal.'; return; }
-      const m = self.phraseLue = new SpeechSynthesisUtterance(lignes[i].texte), v = duo[lignes[i].voix];
-      m.lang = v?.lang || 'fr-FR';
-      if (v) m.voice = v;
-      if (duo[0] === duo[1]) m.pitch = lignes[i].voix ? 1.25 : 0.85; // une seule voix : on change la hauteur
-      // Si la voix ne démarre pas, on le dit au lieu de rester muet
-      const garde = setTimeout(() => { if (moi === lecture) { taire(); $('soustitre').textContent = 'La voix ne répond pas. Essaie avec Microsoft Edge, ou vérifie le son.'; } }, 8000);
-      m.onstart = () => clearTimeout(garde);
-      m.onend = () => { clearTimeout(garde); dire(i + 1); };
-      m.onerror = ev => { clearTimeout(garde); if (moi === lecture && !['canceled', 'interrupted'].includes(ev.error)) { taire(); $('soustitre').textContent = 'La lecture à voix haute a échoué sur cet appareil.'; } };
-      $('soustitre').textContent = lignes[i].texte;
-      speechSynthesis.speak(m);
-    };
-    dire(0);
-  }
-  self.speechSynthesis?.getVoices(); // certains navigateurs chargent les voix au premier appel
-
-  $('lancerRedaction').onclick = lancer;
-  $('relancer').onclick = lancer;
+  $('relancer').onclick = accueil;
   $('passer').onclick = () => { vite = true; };
   return {
     quitter() { taire(); }, // la séance continue : on retrouve le journal au retour
-    revenir() { delete menu.dataset.pret; },
+    revenir() { delete menu.dataset.pret; if (['accueil', 'arret'].includes($('redaction').dataset.etat)) proposer(); },
+    lancer,
+    iaChangee() { options?.rafraichir(); },
+    /** Échap : revient au choix du sujet. Faux si on y est déjà. */
+    fermer() { if ($('redaction').dataset.etat === 'accueil') return false; accueil(); return true; },
+    rouvrir: e => { seance++; fini = true; journal(e); },
     // De nouveaux articles : on garde le journal fini ou en cours, il reste valable
-    memoireChangee() { if ($('redaction').dataset.etat === 'arret') $('redaction').dataset.etat = 'accueil'; },
+    memoireChangee() { if ($('redaction').dataset.etat === 'arret') accueil(); else if ($('redaction').dataset.etat === 'accueil') proposer(); },
   };
 }

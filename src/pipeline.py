@@ -2,12 +2,13 @@
 import queue
 import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 import config
 
-from src import carte, classifier, clustering, collector, embeddings, llm, memoire, sentiment, summarizer
+from src import carte, classifier, clustering, collector, embeddings, llm, memoire, rag, sentiment, summarizer
 
 _verrou = threading.Lock()
 _cache = None
@@ -30,7 +31,7 @@ def collecter(sujet: str, demo: bool = False, rapide: bool = False):
     yield f"{complets} article{'s' * (complets > 1)} sur {len(articles)} avec le texte complet"
     for i, a in enumerate(articles):
         a["id"] = i
-    avec_llm = not rapide and llm.is_available()
+    avec_llm = not rapide and llm.is_available() and not llm.lent()
     yield "Classement par thème"
     classifier.classify(articles, avec_llm)
     yield "Mesure du ton de chaque article"
@@ -44,6 +45,34 @@ def collecter(sujet: str, demo: bool = False, rapide: bool = False):
     liens, apres = {a["link"] for a in articles}, memoire.articles()
     yield {"type": "bilan", "sujet": sujet, "nouveaux": nouveaux, "total": len(apres),
            "ids": [a["id"] for a in apres if a["link"] in liens and (not nouveaux or a["link"] not in avant)]}
+
+
+def enrichir(sujet: str, titres: list[str]) -> int:
+    """Pour chaque actualité, cherche ce que d'autres journaux en disent. Garde seulement les articles vraiment proches."""
+    global _cache
+    connus = {a["link"] for a in memoire.articles()}
+
+    def chercher(titre):
+        try:
+            return collector.collect(" ".join(rag.mots_cles(titre).split()[:7]), limit=6, rapide=True, log=lambda t: None)
+        except RuntimeError:
+            return []
+
+    with ThreadPoolExecutor(5) as pool:
+        lots = list(pool.map(chercher, titres))
+    reperes, gardes = embeddings.embed(titres), {}
+    for repere, lot in zip(reperes, lots):
+        lot = [a for a in lot if a["link"] not in connus]
+        if lot:
+            proches = embeddings.embed([embeddings.article_text(a) for a in lot]) @ repere
+            gardes.update({a["link"]: {**a, "topic": sujet} for a, s in zip(lot, proches) if s > 0.6})
+    articles = [{**a, "id": i} for i, a in enumerate(gardes.values())]
+    if articles:
+        classifier.classify(articles, False)
+        sentiment.analyze(articles, False)
+        memoire.ajouter(articles)
+        _cache = None
+    return len(articles)
 
 
 def _en_direct(sujet, **options):
@@ -65,6 +94,11 @@ def _en_direct(sujet, **options):
     return resultat["articles"]
 
 
+def oublier_le_calcul():
+    global _cache
+    _cache = None
+
+
 def etat() -> dict:
     """Tout ce dont la galaxie a besoin : articles, positions, événements."""
     global _cache
@@ -80,6 +114,8 @@ def _calculer() -> dict:
     fictifs = sum(a["link"].startswith("https://example.com/") for a in articles)
     if 0 < fictifs < len(articles):
         memoire.oublier_les_exemples()
+        articles = memoire.articles()
+    if memoire.reclasser(classifier.categories):
         articles = memoire.articles()
     base = {"embeddings": embeddings.nom(), "articles": [], "evenements": []}
     if not articles:

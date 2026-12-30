@@ -37,16 +37,20 @@ DESCRIPTIONS = {
     "Politique": ["gouvernement, lois et élections", "diplomatie, relations entre pays et conflits", "président, ministres et parlement"],
     "Science": ["recherche scientifique et découvertes", "espace, planètes et astronomie", "médecine, maladies et climat"],
     "Société": ["école, éducation et vie quotidienne", "faits divers, police, justice et accidents", "météo, catastrophes naturelles et secours"],
-    "Culture": ["cinéma, films et séries", "musique, concerts et célébrités", "livres, art et cuisine"],
+    "Culture": ["cinéma, films et séries", "musique, concerts et célébrités", "livres, romans, art et expositions", "cuisine, gastronomie, recettes et restaurants", "pizza, plats et chefs cuisiniers"],
     "Sport": ["football, matchs et championnats", "tennis, cyclisme et jeux olympiques", "joueurs, entraîneurs et clubs sportifs"],
 }
 
 
-def _classify_with_embeddings(articles: list[dict]) -> list[str]:
+def categories(vecteurs) -> list[str]:
+    """Le thème le plus proche de chaque vecteur d'article."""
     noms = [c for c, d in DESCRIPTIONS.items() for _ in d]
     themes = embed([d for ds in DESCRIPTIONS.values() for d in ds])
-    sim = embed([article_text(a) for a in articles]) @ themes.T
-    return [noms[i] for i in sim.argmax(axis=1)]
+    return [noms[i] for i in (vecteurs @ themes.T).argmax(axis=1)]
+
+
+def _classify_with_embeddings(articles: list[dict]) -> list[str]:
+    return categories(embed([article_text(a) for a in articles]))
 
 
 def _classify_with_keywords(articles: list[dict]) -> list[str]:
