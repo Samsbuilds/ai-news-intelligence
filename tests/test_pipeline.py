@@ -497,3 +497,74 @@ def test_recherche_pendant_le_calcul_de_la_galaxie(monkeypatch):
         assert sources and {s["id"] for s in sources} <= carte and len(carte) == 8
     finally:
         pipeline.oublier_le_calcul()
+
+
+def test_pannes_de_gemini(monkeypatch, vrais_articles):
+    """Chaque panne a son message, une coupure est réessayée, un modèle trop lent laisse la place au suivant."""
+    from urllib3.exceptions import NameResolutionError
+    client, plan, appels = vrais_articles, [], []
+    bon = [b'data: {"choices": [{"delta": {"content": "Les amateurs\xe2\x80\xa8suivent. [1]"}}]}', b"data: [DONE]"]
+
+    class Reponse:
+        def __init__(self, statut, lignes=(), texte=""):
+            self.status_code, self.lignes, self.text = statut, lignes, texte
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def iter_lines(self, **k):
+            for x in self.lignes:
+                if isinstance(x, Exception):
+                    raise x
+                yield x
+
+    def post(url, json=None, **k):
+        appels.append(json["model"])
+        quoi = plan.pop(0) if plan else Reponse(200, bon)
+        if isinstance(quoi, Exception):
+            raise quoi
+        return quoi
+
+    exc = llm.requests.exceptions
+    monkeypatch.setattr(llm.requests, "post", post)
+    monkeypatch.setattr(llm, "ATTENTE", 0)
+    monkeypatch.setattr(llm, "_pause", 0.0)
+    monkeypatch.setattr(llm, "alerte", "")
+    rapide, leger = config.GEMINI_MODELS
+
+    def essai(*pannes, fonction=llm.ask):
+        plan[:], appels[:] = pannes, []
+        llm._pause = 0.0
+        try:
+            return "".join(fonction("Question"))
+        except llm.LLMError as e:
+            return e
+
+    try:
+        client.post("/api/ia", json={"cle": "k"})
+        assert "suivent" in essai()  # un séparateur de ligne rare dans un article ne casse plus la lecture
+        # Pannes passagères : la réponse arrive quand même et l'alerte s'efface
+        llm.alerte = "ancienne alerte"
+        assert "suivent" in essai(exc.ChunkedEncodingError("coupé")) and appels == [rapide, rapide] and llm.alerte == ""
+        assert "suivent" in essai(Reponse(200, [b"data: {pas du json"])) and appels == [rapide, rapide]
+        assert "suivent" in essai(exc.ReadTimeout("Read timed out.")) and appels == [rapide, leger]
+        assert "suivent" in essai(Reponse(200, [exc.ConnectionError("Read timed out.")])) and appels == [rapide, leger]
+        assert "suivent" in essai(Reponse(200, [b'data: {"error": {"code": 503, "message": "overloaded"}}'])) and appels == [rapide, leger]
+        assert "suivent" in essai(Reponse(503), Reponse(503)) and appels == [rapide, leger, rapide]
+        assert "suivent" in essai(Reponse(200, [bon[0], exc.ChunkedEncodingError("coupé")])) and len(appels) == 2
+        # Déjà affiché à l'écran : on ne recommence pas
+        assert isinstance(essai(Reponse(200, [bon[0], exc.ChunkedEncodingError("coupé")]), fonction=llm.stream), llm.Coupure) and len(appels) == 1
+        # Pannes qui durent : un message pour chacune
+        sans_reseau = exc.ConnectionError(NameResolutionError("google", None, OSError("getaddrinfo failed")))
+        for panne, message in ((sans_reseau, "connexion Internet"), (exc.SSLError("certificate"), "antivirus"),
+                               (exc.ReadTimeout("Read timed out."), "trop de temps"), (exc.ChunkedEncodingError("x"), "coupée"),
+                               (Reponse(200, [b"data: {"]), "illisible"), (Reponse(503), "surchargé"), (Reponse(200), "vide")):
+            assert message in str(essai(*[panne] * 8)) and message in llm.alerte
+            assert message in client.get("/api/ia").json()["alerte"]
+        essai()
+        assert client.get("/api/ia").json()["alerte"] == ""
+    finally:
+        client.delete("/api/ia")

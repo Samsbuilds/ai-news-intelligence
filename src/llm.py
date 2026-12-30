@@ -15,6 +15,7 @@ import config
 SYSTEME = "Tu es un assistant d'analyse de presse. Réponds en français."
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
+DELAIS = (10, 60)  # secondes, pour se connecter puis entre deux morceaux de réponse
 ATTENTE = 20      # secondes, quand la limite gratuite par minute est atteinte
 _pause = 0.0      # Gemini est laissé de côté jusqu'à cette heure
 _vu = (0.0, "", [])   # derniers modèles Ollama trouvés
@@ -23,6 +24,18 @@ alerte = ""       # dernier problème, en une phrase pour l'utilisateur
 
 class LLMError(Exception):
     pass
+
+
+class Coupure(LLMError):
+    """La réponse s'est arrêtée après avoir commencé."""
+
+
+class Refus(Exception):
+    """Un appel à Gemini qui n'a pas abouti : code HTTP ou nature de la panne."""
+    def __init__(self, statut, detail, genre=""):
+        super().__init__(detail)
+        self.statut, self.detail, self.genre = statut, detail, genre
+        self.par_jour = bool(re.search(r"per.?day", detail, re.I))
 
 
 # ---------- Clé Gemini ----------
@@ -95,36 +108,97 @@ def nom() -> str:
 
 
 # ---------- Appels ----------
+def _lire(r):
+    """Les morceaux de texte d'une réponse en streaming de Gemini."""
+    # On lit des octets : en mode texte, requests couperait aussi les lignes sur des caractères rares présents dans certains articles
+    for ligne in r.iter_lines():
+        if not ligne.startswith(b"data:") or ligne[5:].strip() == b"[DONE]":
+            continue
+        d = json.loads(ligne[5:])
+        d = d[0] if isinstance(d, list) and d else d
+        if d.get("error"):  # Google peut annoncer une erreur au milieu d'une réponse acceptée
+            raise Refus(d["error"].get("code") or 500, json.dumps(d["error"]))
+        choix = d.get("choices") or [{}]
+        if texte := (choix[0].get("delta") or {}).get("content"):
+            yield texte
+
+
+def _panne(e: Exception) -> tuple[str, str]:
+    """La nature d'une panne, et la phrase à afficher."""
+    detail, code = str(e), type(e).__name__
+    if isinstance(e, requests.exceptions.SSLError):
+        return "injoignable", f"La connexion sécurisée avec Google est bloquée, peut-être par un antivirus ou par le réseau. (code : {code})"
+    if isinstance(e, (requests.ConnectTimeout, requests.exceptions.ProxyError)) or re.search(r"NewConnection|NameResolution|getaddrinfo", detail):
+        return "injoignable", f"Gemini est injoignable. Vérifie ta connexion Internet. (code : {code})"
+    if isinstance(e, requests.Timeout) or "timed out" in detail:
+        return "lent", f"Gemini a mis trop de temps à répondre. Réessaie dans un instant. (code : {code})"
+    if isinstance(e, requests.RequestException):
+        return "coupure", f"La connexion avec Gemini a été coupée. Réessaie. (code : {code})"
+    return "illisible", f"Gemini a envoyé une réponse illisible. Réessaie. (code : {code})"
+
+
 def _gemini(messages, temperature, la_cle):
-    """API compatible OpenAI de Gemini. Limite atteinte sur un modèle : on essaie le suivant, plus léger."""
+    """API compatible OpenAI de Gemini.
+
+    Coupure avant le premier mot : on réessaie une fois. Modèle trop lent, saturé ou à sa limite : on essaie le suivant, plus léger."""
     global _pause, alerte
-    for tour, modele in enumerate(config.GEMINI_MODELS * 2):
-        if tour == len(config.GEMINI_MODELS):  # tous ont refusé : limite par minute, on attend un peu une seule fois
-            if r.status_code != 429 or re.search(r"per.?day", detail, re.I):
+    probleme = Refus(0, "")
+    for tour in range(2):
+        if tour:  # tous les modèles ont échoué : on attend un peu, une seule fois, si cela peut servir
+            minute = probleme.statut == 429 and not probleme.par_jour
+            if not minute and probleme.statut not in (500, 503):
                 break
-            time.sleep(ATTENTE)
-        with requests.post(GEMINI_URL, timeout=(10, 90), stream=True, headers={"Authorization": f"Bearer {la_cle}"}, json={
-                "model": modele, "messages": messages, "temperature": temperature, "stream": True, "reasoning_effort": "low"}) as r:
-            if r.status_code == 200:
-                r.encoding = "utf-8"
-                for ligne in r.iter_lines(decode_unicode=True):
-                    if ligne.startswith("data: ") and ligne != "data: [DONE]":
-                        choix = json.loads(ligne[6:]).get("choices") or [{}]
-                        if texte := (choix[0].get("delta") or {}).get("content"):
+            time.sleep(ATTENTE if minute else min(ATTENTE, 3))
+        for modele in config.GEMINI_MODELS:
+            for essai in range(2):
+                commence = False
+                try:
+                    with requests.post(GEMINI_URL, timeout=DELAIS, stream=True, headers={"Authorization": f"Bearer {la_cle}"}, json={
+                            "model": modele, "messages": messages, "temperature": temperature, "stream": True, "reasoning_effort": "low"}) as r:
+                        if r.status_code != 200:
+                            raise Refus(r.status_code, r.text)
+                        for texte in _lire(r):
+                            commence, alerte = True, ""
                             yield texte
-                return
-            detail = r.text
-            if r.status_code in (400, 401, 403) and re.search(r"api.?key|permission|credential", detail, re.I):
-                alerte = "La clé Gemini n'est pas acceptée par Google."
-                raise LLMError(alerte)
-            if r.status_code not in (404, 429, 500, 503):
+                    if commence:
+                        return
+                    probleme = Refus(0, "réponse vide")
+                    break
+                except Refus as e:
+                    probleme = e
+                    print(f"[llm] {modele} : erreur {e.statut} {e.detail[:300]}")
+                    if commence:
+                        alerte = "Gemini s'est arrêté au milieu de sa réponse. Réessaie."
+                        raise Coupure(alerte) from e
+                    if e.statut in (400, 401, 403) and re.search(r"api.?key|permission|credential", e.detail, re.I):
+                        alerte = "La clé Gemini n'est pas acceptée par Google."
+                        raise LLMError(alerte) from e
+                    break
+                except (requests.RequestException, ValueError, AttributeError, TypeError, KeyError) as e:
+                    genre, phrase = _panne(e)
+                    print(f"[llm] {modele} : {type(e).__name__} {str(e)[:300]}")
+                    probleme = Refus(-1, phrase, genre)
+                    if commence:
+                        alerte = phrase
+                        raise Coupure(phrase) from e
+                    if genre == "lent":
+                        break
+                    if not essai:
+                        time.sleep(min(ATTENTE, 1))
+            if probleme.genre == "injoignable" or probleme.statut > 0 and probleme.statut not in (404, 429, 500, 503):
                 break
-    if r.status_code == 429:
-        jour = bool(re.search(r"per.?day", detail, re.I))
-        _pause = time.time() + (3600 if jour else 60)
-        alerte = f"La limite gratuite de Gemini est atteinte. Réessaie {'demain' if jour else 'dans une minute'}."
+    if probleme.statut == 429:
+        _pause = time.time() + (3600 if probleme.par_jour else 60)
+        alerte = f"La limite gratuite de Gemini est atteinte. Réessaie {'demain' if probleme.par_jour else 'dans une minute'}."
+    elif probleme.genre:
+        alerte = probleme.detail
+        if probleme.genre in ("injoignable", "lent"):  # inutile de faire attendre chaque paragraphe
+            _pause = time.time() + 30
+    elif probleme.statut:
+        alerte = (f"Gemini est surchargé en ce moment. Réessaie dans quelques minutes. (erreur {probleme.statut})" if probleme.statut == 503
+                  else f"Gemini ne répond pas pour le moment (erreur {probleme.statut}).")
     else:
-        alerte = f"Gemini ne répond pas pour le moment (erreur {r.status_code})."
+        alerte = "Gemini a répondu vide. Réessaie."
     raise LLMError(alerte)
 
 
@@ -158,7 +232,6 @@ def _appeler(provider, messages, temperature):
 
 def stream(prompt: str, system: str = SYSTEME, temperature: float = 0.2):
     """Envoie un prompt et renvoie la réponse morceau par morceau. Si un LLM échoue avant d'écrire, on passe au suivant."""
-    global _pause, alerte
     messages, erreur = [{"role": "system", "content": system}, {"role": "user", "content": prompt}], None
     for provider in fournisseurs():
         commence = False
@@ -167,14 +240,10 @@ def stream(prompt: str, system: str = SYSTEME, temperature: float = 0.2):
                 commence = commence or bool(bout)
                 yield bout
             if commence:
-                if provider == "gemini":
-                    alerte = ""
                 return
             erreur = LLMError("Réponse vide")
         except Exception as e:  # on remonte une erreur claire
             erreur = e if isinstance(e, LLMError) else LLMError(f"Erreur LLM ({provider}) : {e}")
-            if provider == "gemini" and not isinstance(e, LLMError):
-                alerte, _pause = "Gemini est injoignable. Vérifie ta connexion Internet.", time.time() + 30
             print(f"[llm] {erreur}")
             if commence:
                 break
@@ -182,8 +251,11 @@ def stream(prompt: str, system: str = SYSTEME, temperature: float = 0.2):
 
 
 def ask(prompt: str, **kwargs) -> str:
-    """Réponse complète, en une seule fois."""
-    texte = "".join(stream(prompt, **kwargs)).strip()
+    """Réponse complète, en une seule fois. Rien n'est affiché avant la fin : après une coupure, on peut recommencer."""
+    try:
+        texte = "".join(stream(prompt, **kwargs)).strip()
+    except Coupure:
+        texte = "".join(stream(prompt, **kwargs)).strip()
     if not texte:
         raise LLMError("Réponse vide")
     return texte
