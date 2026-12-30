@@ -6,7 +6,10 @@ import { $, h, jourCourt, pluriel, avecCitations } from './outils.js';
 
 let etat, parId, theme = null, jour = null, tour = 0, labo = null;
 const galaxie = new Galaxie($('ciel'), $('etiquettes'), {
-  auClic: id => (id == null ? fermer() : ouvrirArticle(id)),
+  auClic: id => {
+    if (document.body.dataset.vue !== 'galaxie') return; // un clic sur une étoile ne doit pas quitter la Rédaction
+    if (id == null) fermer(); else ouvrirArticle(id);
+  },
   auClicEvenement: e => ouvrirEvenement(e),
 });
 
@@ -32,7 +35,9 @@ const ligne = (a, detail) => h('button', { className: 'liste', onclick: () => ou
 function ouvrirArticle(id) {
   allerA('galaxie');
   tour++;
-  const a = parId.get(id), e = etat.evenements.find(x => x.articles.includes(id));
+  const a = parId.get(id);
+  if (!a) return; // article retiré de la mémoire depuis
+  const e = etat.evenements.find(x => x.articles.includes(id));
   galaxie.effacerQuestion();
   const proches = [id, ...a.voisins.map(v => v[0])];
   galaxie.allumer(proches, [id]);
@@ -124,11 +129,13 @@ $('fermer').onclick = fermer;
 addEventListener('keydown', e => { if (e.key === 'Escape' && !$('collecte').open) fermer(); });
 
 // ---------- Filtres ----------
+let sujet = null; // un sujet cherché ou collecté par l'utilisateur
+const cleSujet = a => (a.topic || '').trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 function filtrer() {
-  const actifs = etat.articles.filter(a => (!theme || a.category === theme) && (!jour || a.day === jour));
-  galaxie.allumer(theme || jour ? actifs.map(a => a.id) : null);
-  $('themes').classList.toggle('filtre', !!theme);
-  for (const b of $('themes').children) b.setAttribute('aria-pressed', b.dataset.v === theme);
+  const actifs = etat.articles.filter(a => (!theme || a.category === theme) && (!jour || a.day === jour) && (!sujet || cleSujet(a) === sujet));
+  galaxie.allumer(theme || jour || sujet ? actifs.map(a => a.id) : null);
+  $('themes').classList.toggle('filtre', !!(theme || sujet));
+  for (const b of $('themes').querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.sujet ? b.dataset.sujet === sujet : b.dataset.v === theme);
   for (const b of $('jours').children) b.setAttribute('aria-pressed', (b.dataset.v || null) === jour);
 }
 const choisir = f => { f(); if (!$('fiche').hidden) fermer(); filtrer(); };
@@ -136,15 +143,31 @@ const choisir = f => { f(); if (!$('fiche').hidden) fermer(); filtrer(); };
 function dessinerFiltres() {
   const nb = c => etat.articles.filter(a => a.category === c).length;
   $('themes').replaceChildren(...Object.keys(COULEURS).filter(nb).map(c => {
-    const b = h('button', { onclick: () => choisir(() => { theme = theme === c ? null : c; }) },
+    const b = h('button', { onclick: () => choisir(() => { theme = theme === c ? null : c; sujet = null; }) },
       h('i'), c, h('span', { textContent: nb(c) }));
     b.dataset.v = c;
     b.style.setProperty('--c', COULEURS[c]);
     return b;
   }));
+  // Les derniers sujets cherchés, par leur nom : un clic allume leurs étoiles
+  const sujets = new Map();
+  if (!estFictif()) for (const a of [...etat.articles].sort((x, y) => y.id - x.id)) {
+    const s = sujets.get(cleSujet(a)) || { nom: a.topic, ids: [] };
+    s.ids.push(a.id);
+    sujets.set(cleSujet(a), s);
+  }
+  sujets.delete('');
+  if (sujets.size) $('themes').append(h('p', { textContent: 'Mes sujets' }), ...[...sujets].slice(0, 7).map(([cle, s]) => {
+    const b = h('button', { className: 'sujet', title: `${s.nom} : ${pluriel(s.ids.length, 'article')}`, onclick: () => {
+      choisir(() => { sujet = sujet === cle ? null : cle; theme = jour = null; });
+      if (sujet) galaxie.approcher(s.ids, 55, false); else galaxie.vue();
+    } }, h('i'), h('b', { textContent: s.nom }), h('span', { textContent: s.ids.length }));
+    b.dataset.sujet = cle;
+    return b;
+  }));
   const jours = [...new Set(etat.articles.map(a => a.day))].sort().slice(-7);
   $('jours').replaceChildren(...(jours.length > 1 ? ['', ...jours] : []).map(j => {
-    const b = h('button', { textContent: j ? jourCourt(j) : 'Tous les jours', onclick: () => choisir(() => { jour = j || null; }) });
+    const b = h('button', { textContent: j ? jourCourt(j) : 'Tous les jours', onclick: () => choisir(() => { jour = j || null; sujet = null; }) });
     b.dataset.v = j;
     return b;
   }));
@@ -155,14 +178,31 @@ async function lancerCollecte(exemple) {
   $('etapes').replaceChildren();
   $('lancer').disabled = $('demo').disabled = true;
   try {
-    for await (const e of collecter($('sujet').value.trim() || 'intelligence artificielle', exemple))
-      $('etapes').append(h('li', { textContent: e.texte }));
-    $('collecte').close();
+    let bilan;
+    for await (const e of collecter($('sujet').value.trim() || 'intelligence artificielle', exemple)) {
+      if (e.type === 'bilan') bilan = e;
+      else $('etapes').append(h('li', { textContent: e.texte }));
+    }
     await demarrer();
+    $('collecte').close();
+    if (bilan && !exemple) montrerCollecte(bilan);
   } catch (err) {
     $('etapes').append(h('li', { textContent: err.message }));
   }
   $('lancer').disabled = $('demo').disabled = false;
+}
+// Après une collecte : combien d'articles, et où ils sont dans la galaxie
+function montrerCollecte({ sujet, nouveaux, total, ids }) {
+  const arts = ids.map(id => parId.get(id)).filter(Boolean);
+  galaxie.allumer(ids, ids);
+  galaxie.approcher(ids, 55);
+  fiche(
+    h('p', { className: 'meta', textContent: 'Nouvelle collecte' }),
+    h('h2', { textContent: nouveaux ? `${pluriel(nouveaux, 'article')} sur « ${sujet} »` : `Rien de nouveau sur « ${sujet} »` }),
+    h('p', { textContent: nouveaux
+      ? `Ils sont ajoutés et leurs étoiles sont allumées. Ta galaxie contient maintenant ${pluriel(total, 'article')}.`
+      : `Les ${arts.length} articles trouvés étaient déjà dans ta galaxie. Les voici.` }),
+    ...arts.map(a => ligne(a, `${a.source} · ${jourCourt(a.day)}`)));
 }
 $('formCollecte').onsubmit = e => { e.preventDefault(); lancerCollecte(false); };
 $('demo').onclick = () => lancerCollecte(true);
@@ -170,17 +210,17 @@ $('annuler').onclick = () => $('collecte').close();
 
 // ---------- Pages : galaxie, rédaction, labo ----------
 const redaction = creerRedaction({
-  galaxie, ouvrirArticle, estFictif: () => estFictif(),
+  galaxie, ouvrirArticle, estFictif: () => estFictif(), pret: () => chargement,
 });
 function allerA(vue) {
   if (document.body.dataset.vue === vue) return;
   document.body.dataset.vue = vue;
   if (location.hash.slice(1) !== vue) location.hash = vue;
   for (const a of $('menu').children) a.toggleAttribute('aria-current', a.hash === `#${vue}`);
-  if (vue !== 'redaction') redaction.quitter();
+  if (vue === 'redaction') redaction.revenir(); else redaction.quitter();
   galaxie.enPause = vue === 'labo';
   if (etat) fermer();
-  if (vue === 'redaction' && etat) { theme = jour = null; filtrer(); galaxie.vue(); }
+  if (vue === 'redaction' && etat) { theme = jour = sujet = null; filtrer(); galaxie.vue(); redaction.revenir(); }
   if (vue === 'labo' && !labo) labo = import('./labo.js').then(m => m.ouvrirLabo()).catch(err => { $('labo').textContent = `Le Labo n'a pas pu s'ouvrir. ${err.message}`; });
 }
 const suivreAdresse = () => allerA(['redaction', 'labo'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'galaxie');
@@ -189,12 +229,12 @@ addEventListener('hashchange', suivreAdresse);
 // ---------- Démarrage ----------
 function afficherEtat() {
   parId = new Map(etat.articles.map(a => [a.id, a]));
-  theme = jour = null;
-  redaction.remettre();
+  theme = jour = sujet = null;
+  redaction.memoireChangee();
   const n = etat.articles.length, fictif = n && estFictif();
   $('resume').replaceChildren(
     n ? `${pluriel(n, 'article')}, ${pluriel(etat.evenements.length, 'événement')}${fictif ? '. Exemples fictifs : cherche un sujet pour avoir de vrais articles.' : ''}` : 'La galaxie est vide.',
-    demo ? '' : h('button', { textContent: 'Nouvelle collecte', onclick: () => { $('etapes').replaceChildren(); $('collecte').showModal(); } }));
+    demo ? '' : h('button', { textContent: 'Nouvelle collecte', onclick: () => { $('etapes').replaceChildren(); $('demo').hidden = n && !fictif; $('collecte').showModal(); $('sujet').select(); } }));
   galaxie.charger(etat.articles, etat.evenements);
   dessinerFiltres();
   filtrer();
@@ -210,4 +250,4 @@ async function demarrer() {
   afficherEtat();
 }
 suivreAdresse();
-demarrer().catch(err => { $('resume').textContent = `Impossible de charger la galaxie. ${err.message}`; });
+const chargement = demarrer().catch(err => { $('resume').textContent = `Impossible de charger la galaxie. ${err.message}`; });

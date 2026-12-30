@@ -2,14 +2,17 @@
 import html
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 from datetime import date, datetime
 from urllib.parse import parse_qs, quote, urlparse
 
 import feedparser
 import requests
+import trafilatura
 
 import config
+from src.nettoyage import nettoyer
 
 ENTETES = {"User-Agent": "Mozilla/5.0 (projet etudiant; lecture de flux RSS)"}
 
@@ -83,16 +86,48 @@ def texte_complet(article: dict) -> str:
     if "news.google.com" in article["link"]:
         return ""  # Google cache le vrai lien : on garde seulement le titre
     try:
-        import trafilatura
-        page = requests.get(article["link"], headers=ENTETES, timeout=10)
-        page.raise_for_status()
-        return (trafilatura.extract(page.content, include_comments=False) or "")[:12000]
+        page = _telecharger(article["link"])
+        return nettoyer(trafilatura.extract(page, include_comments=False) or "")[:12000] if page else ""
     except Exception:
         return ""
 
 
-def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print, rapide: bool = False) -> list[dict]:
-    """Articles du sujet, sans doublons, avec leur texte complet quand il est accessible."""
+def _telecharger(lien: str, duree: float = 8, taille: int = 3_000_000) -> bytes:
+    """Une page web, avec une limite de temps et de taille : une vidéo ou un site lent ne bloque pas la collecte."""
+    fin, morceaux, total = time.monotonic() + duree, [], 0
+    with requests.get(lien, headers=ENTETES, timeout=5, stream=True) as r:
+        r.raise_for_status()
+        if "html" not in r.headers.get("Content-Type", "html"):
+            return b""
+        for m in r.iter_content(65536):
+            morceaux.append(m)
+            total += len(m)
+            if time.monotonic() > fin or total > taille:
+                return b""
+    return b"".join(morceaux)
+
+
+def _lire_textes(articles: list[dict], budget: float, log):
+    """Lit les pages en parallèle. Après `budget` secondes, on continue avec ce qui est arrivé."""
+    pool = ThreadPoolExecutor(8)
+    taches = {pool.submit(texte_complet, a): a for a in articles if not a["content"]}
+    faits = 0
+    try:
+        for t in as_completed(taches, timeout=budget):
+            taches[t]["content"] = t.result()
+            faits += 1
+            if faits % 5 == 0:
+                log(f"{faits} pages lues sur {len(taches)}")
+    except TimeoutError:
+        log("Certains sites sont trop lents : je continue sans leur texte complet")
+    pool.shutdown(wait=False, cancel_futures=True)
+
+
+def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print, rapide: bool = False,
+            connus: set = frozenset()) -> list[dict]:
+    """Articles du sujet, sans doublons, avec leur texte complet quand il est accessible.
+
+    connus : liens déjà en mémoire. On garde d'abord les articles nouveaux, s'il y en a."""
     mots = [m.lower() for m in sujet.split() if len(m) > 2]
     trouves, en_panne = [], 0
     flux = [(_bing(sujet), False), (_google(sujet), False)]
@@ -113,7 +148,7 @@ def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print, rapide: boo
             log(f"Flux inaccessible : {urlparse(url).netloc}")
             continue
         if filtrer:
-            lot = [a for a in lot if any(m in f"{a['title']} {a['summary']}".lower() for m in mots)]
+            lot = [a for a in lot if any(re.search(rf"\b{re.escape(m)}", f"{a['title']} {a['summary']}".lower()) for m in mots)]
         trouves += lot
     if len(trouves) < 4 and en_panne < len(flux):  # sujet rare : on accepte aussi les articles plus anciens
         trouves += lire(_google(sujet).replace(quote(" when:30d"), "")) or []
@@ -132,12 +167,12 @@ def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print, rapide: boo
         if cle and a["link"] and cle not in vus:
             vus.add(cle)
             uniques.append({**a, "topic": sujet})
-    uniques = uniques[:limit]
-    with ThreadPoolExecutor(8) as pool:
-        for a, texte in zip(uniques, pool.map(lambda a: a["content"] or texte_complet(a), uniques)):
-            a["content"] = texte
-            if not a["summary"]:
-                a["summary"] = " ".join(re.split(r"(?<=[.!?])\s+", texte)[:2])[:400]
+    uniques = ([a for a in uniques if a["link"] not in connus] or uniques)[:limit]
+    log(f"{len(uniques)} articles trouvés, lecture de leurs pages")
+    _lire_textes(uniques, 9 if rapide else 20, log)
+    for a in uniques:
+        if not a["summary"]:
+            a["summary"] = " ".join(re.split(r"(?<=[.!?])\s+", a["content"])[:2])[:400]
     return uniques
 
 

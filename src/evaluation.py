@@ -18,7 +18,7 @@ STOPWORDS = set("le la les un une des de du d l et ou à au aux en dans sur pour
 
 def _sentences(text: str) -> list[str]:
     text = re.sub(r"\[\d+\]", "", text)
-    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if len(s.strip()) > 10]
+    return [s.strip() for s in re.split(r"(?<=[.!?…])\s+", text) if len(s.strip()) > 10]
 
 
 def _words(text: str) -> set[str]:

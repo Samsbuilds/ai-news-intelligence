@@ -1,4 +1,5 @@
 """Orchestration : collecte, analyse, mise en mémoire, puis calcul de la galaxie."""
+import queue
 import threading
 from collections import Counter
 
@@ -13,19 +14,20 @@ _cache = None
 
 
 def collecter(sujet: str, demo: bool = False, rapide: bool = False):
-    """Générateur : annonce chaque étape (affichée en direct dans l'interface).
+    """Générateur : annonce chaque étape (affichée en direct dans l'interface), puis un bilan (dict).
 
     rapide : pour répondre à une question. Moins d'articles, et des règles simples au lieu du LLM."""
     global _cache
-    journal = []
     yield "Lecture des flux de presse" if not demo else "Chargement de l'édition de démonstration"
-    articles = collector.load_sample() if demo else collector.collect(
-        sujet, limit=16 if rapide else config.MAX_ARTICLES, log=journal.append, rapide=rapide)
-    yield from journal
+    avant = {a["link"]: a["id"] for a in memoire.articles()}
+    if demo and any("example.com" not in lien for lien in avant):
+        raise RuntimeError("Ta galaxie contient de vrais articles : on n'y mélange pas les exemples fictifs.")
+    articles = collector.load_sample() if demo else (yield from _en_direct(
+        sujet, connus=frozenset() if rapide else set(avant), limit=16 if rapide else config.MAX_ARTICLES, rapide=rapide))
     if not articles:
         raise RuntimeError("Aucun article trouvé pour ce sujet.")
     complets = sum(bool(a["content"]) for a in articles)
-    yield f"{len(articles)} articles trouvés, dont {complets} avec le texte complet"
+    yield f"{complets} article{'s' * (complets > 1)} sur {len(articles)} avec le texte complet"
     for i, a in enumerate(articles):
         a["id"] = i
     avec_llm = not rapide and llm.is_available()
@@ -33,12 +35,34 @@ def collecter(sujet: str, demo: bool = False, rapide: bool = False):
     classifier.classify(articles, avec_llm)
     yield "Mesure du ton de chaque article"
     sentiment.analyze(articles, avec_llm)
-    yield "Calcul des vecteurs et mise en mémoire"
+    yield "Calcul des vecteurs, quelques secondes"
     if not demo:
         memoire.oublier_les_exemples()
     nouveaux = memoire.ajouter(articles)
     _cache = None
-    yield f"{nouveaux} nouveaux articles en mémoire"
+    yield f"{nouveaux} nouveau{'x' * (nouveaux > 1)} article{'s' * (nouveaux > 1)} en mémoire"
+    liens, apres = {a["link"] for a in articles}, memoire.articles()
+    yield {"type": "bilan", "sujet": sujet, "nouveaux": nouveaux, "total": len(apres),
+           "ids": [a["id"] for a in apres if a["link"] in liens and (not nouveaux or a["link"] not in avant)]}
+
+
+def _en_direct(sujet, **options):
+    """Collecte dans un fil à part, pour transmettre chaque message dès qu'il arrive."""
+    messages, resultat = queue.Queue(), {}
+
+    def travail():
+        try:
+            resultat["articles"] = collector.collect(sujet, log=messages.put, **options)
+        except Exception as e:
+            resultat["erreur"] = e
+        messages.put(None)
+
+    threading.Thread(target=travail, daemon=True).start()
+    while (m := messages.get()) is not None:
+        yield m
+    if "erreur" in resultat:
+        raise resultat["erreur"]
+    return resultat["articles"]
 
 
 def etat() -> dict:
@@ -52,6 +76,11 @@ def etat() -> dict:
 
 def _calculer() -> dict:
     articles = memoire.articles()
+    # Une ancienne version pouvait mélanger les exemples fictifs aux vrais articles : on répare
+    fictifs = sum(a["link"].startswith("https://example.com/") for a in articles)
+    if 0 < fictifs < len(articles):
+        memoire.oublier_les_exemples()
+        articles = memoire.articles()
     base = {"embeddings": embeddings.nom(), "articles": [], "evenements": []}
     if not articles:
         return base

@@ -5,12 +5,12 @@ import sys
 import threading
 import webbrowser
 
-from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
+from fastapi import Body, FastAPI
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 import config
-from src import agents, embeddings, pipeline, rag
+from src import agents, embeddings, pipeline, rag, rapport
 
 # Sur certains Windows, .js est déclaré « texte » et le navigateur refuse alors les modules
 mimetypes.add_type("text/javascript", ".js")
@@ -42,12 +42,19 @@ def question(q: str):
 
 @app.get("/api/collecte")
 def collecte(sujet: str = "", demo: bool = False):
-    return flux({"type": "etape", "texte": t} for t in pipeline.collecter(sujet[:100], demo))
+    return flux(t if isinstance(t, dict) else {"type": "etape", "texte": t} for t in pipeline.collecter(sujet[:100], demo))
 
 
 @app.get("/api/redaction")
 def redaction():
     return flux(agents.preparer_journal())
+
+
+@app.post("/api/pdf")
+def pdf(journal: dict = Body(...)):
+    nom = f"journal-{journal['date']}.pdf"
+    return Response(rapport.journal_pdf(journal), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{nom}"'})
 
 
 app.mount("/", StaticFiles(directory=config.STATIC_DIR, html=True))

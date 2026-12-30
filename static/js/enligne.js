@@ -1,6 +1,7 @@
 // Version en ligne (page claude.ai, sans serveur Python) : Claude cherche de vrais articles sur le web,
 // répond avec les sources, et joue les quatre agents. Même logique que src/rag.py et src/agents.py.
 import { calculer, mots } from './carte.js';
+import { pluriel } from './outils.js';
 
 const CLE = 'galaxie-articles-v1';
 const THEMES = ['Technologie', 'Économie', 'Politique', 'Science', 'Société', 'Culture', 'Sport'];
@@ -130,9 +131,9 @@ export async function* preparerJournal(etat, chercher) {
     sujets.push(reste.shift());
   }
   const parId = new Map(etat.articles.map(a => [a.id, a])), journal = [];
-  yield dit('chef', `J'ai lu ${etat.articles.length} articles. Aujourd'hui, on couvre ${sujets.length} sujets.`, sujets.flatMap(e => e.articles));
+  yield dit('chef', `J'ai lu ${pluriel(etat.articles.length, 'article')}. Aujourd'hui, on couvre ${pluriel(sujets.length, 'sujet')}.`, sujets.flatMap(e => e.articles));
   for (const e of sujets) {
-    yield { type: 'sujet', titre: e.titre, categorie: e.categorie, ids: e.articles };
+    yield { type: 'sujet', titre: e.titre, categorie: e.categorie, ids: e.articles, numero: sujets.indexOf(e) + 1, total: sujets.length };
     yield dit('chef', `Reporter, enquête sur ce sujet : « ${e.titre} ».`);
     const trouves = chercher(e.titre, 6).map(a => a.id);
     yield { type: 'outil', agent: 'reporter', outil: 'recherche en mémoire', requete: e.titre, ids: trouves };
@@ -162,7 +163,7 @@ Format : {"2": "raison"}. Si tout est juste : {}`).catch(() => null);
       });
       yield { type: 'verdict', phrases };
       const mauvaises = phrases.filter(p => !p.ok);
-      if (!mauvaises.length) { yield dit('verificateur', `${phrases.length} phrases contrôlées, tout est dans les sources.`); break; }
+      if (!mauvaises.length) { yield dit('verificateur', `${pluriel(phrases.length, 'phrase')} contrôlée${phrases.length > 1 ? 's' : ''}, tout est dans les sources.`); break; }
       if (corrections === 1) {
         yield dit('verificateur', `Il reste ${mauvaises.length} phrase${mauvaises.length > 1 ? 's' : ''} sans preuve.`);
         yield dit('chef', "On retire ce qui n'est pas prouvé.");

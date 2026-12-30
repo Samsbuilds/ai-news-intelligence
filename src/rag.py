@@ -123,7 +123,8 @@ def repondre_a_tout(question: str, collecter):
         for essai in dict.fromkeys([sujet, max(sujet.split(), key=len)]):
             try:
                 for t in collecter(essai, rapide=True):
-                    yield {"type": "etape", "texte": t}
+                    if isinstance(t, str):
+                        yield {"type": "etape", "texte": t}
                 erreur, trouve = None, essai
                 break
             except RuntimeError as e:

@@ -14,8 +14,10 @@ from datetime import date
 
 import numpy as np
 
-from src import llm, pipeline, rag
+from src import llm, memoire, pipeline, rag
+from src.clustering import regrouper
 from src.evaluation import _sentences, _words, lexical_faithfulness
+from src.nettoyage import phrases_utiles
 from src.summarizer import chiffres, chiffres_opposes
 
 CORRECTIONS_MAX = 2
@@ -25,12 +27,39 @@ def dit(agent, texte):
     return {"type": "dit", "agent": agent, "texte": texte}
 
 
+def pluriel(n, mot):
+    return f"{n} {mot}" if n < 2 else f"{n} {mot[:-2]}aux" if mot.endswith("al") else f"{n} {mot}s"
+
+
+def _sujets_possibles(etat):
+    """Les événements de la galaxie. Un gros groupe (tous les articles d'une recherche) est découpé en sujets précis."""
+    articles, sujets = {a["id"]: a for a in etat["articles"]}, []
+    passages, vecteurs = memoire.passages()
+    tete = {p["article_id"]: v for p, v in zip(passages, vecteurs) if p["rang"] == 0}
+    for e in etat["evenements"]:
+        ids = [i for i in e["articles"] if i in tete]
+        groupes = regrouper(np.stack([tete[i] for i in ids]), 1.4) if len(ids) > 6 else [0] * len(ids)
+        if len(set(groupes)) < 2:
+            sujets.append(e)
+            continue
+        for g in set(groupes):
+            membres = [i for i, x in zip(ids, groupes) if x == g]
+            v = np.stack([tete[i] for i in membres])
+            centre = articles[membres[int(np.argmax((v @ v.T).sum(axis=1)))]]
+            sujets.append({"titre": centre["title"], "categorie": centre["category"], "articles": membres,
+                           "divergences": [], "decoupe": True})
+    for s in sujets:  # matière : les articles qui ont de vraies phrases, pas seulement un titre
+        s["matiere"] = sum(bool(phrases_utiles(articles[i])) for i in s["articles"])
+    return sujets
+
+
 def choisir_sujets(etat: dict, n: int = 3) -> list[dict]:
-    """Le chef préfère les événements très couverts, avec un désaccord, et des thèmes variés."""
-    restants, choisis = list(etat["evenements"]), []
+    """Le chef préfère les sujets très couverts, avec de la matière ou un désaccord, et des thèmes variés."""
+    restants, choisis = _sujets_possibles(etat), []
     while restants and len(choisis) < n:
         themes = {e["categorie"] for e in choisis}
-        mieux = max(restants, key=lambda e: len(e["articles"]) + 1.5 * bool(e["divergences"])
+        mieux = max(restants, key=lambda e: min(len(e["articles"]), 8) / 2 + min(e["matiere"], 8) / 2
+                    - 3 * (e["matiere"] == 0) - 2 * (len(e["articles"]) == 1) + 1.5 * bool(e["divergences"])
                     - 3 * (e["categorie"] in themes))
         choisis.append(mieux)
         restants.remove(mieux)
@@ -54,13 +83,14 @@ def enqueter(evenement, articles, avec_llm):
             print(f"[reporter] {e}")
     ids = list(evenement["articles"])
     for q in requetes:
-        trouves = rag.chercher(q, 5)
+        # Une recherche lancée pendant la séance a pu ajouter des articles : le journal garde ceux du début
+        trouves = [t for t in rag.chercher(q, 5) if t["id"] in articles]
         yield {"type": "outil", "agent": "reporter", "outil": "recherche en mémoire", "requete": q,
                "ids": [t["id"] for t in trouves]}
         # On garde un article trouvé seulement s'il est vraiment proche du sujet
         groupes = {articles[i]["groupe"] for i in ids}
         ids += [t["id"] for t in trouves if t["id"] not in ids
-                and (articles[t["id"]]["groupe"] in groupes or t["similarite"] > 0.6)]
+                and (not evenement.get("decoupe") and articles[t["id"]]["groupe"] in groupes or t["similarite"] > 0.6)]
     # Les articles les plus proches du sujet d'abord
     ordre = {t["id"]: k for k, t in enumerate(rag.chercher(evenement["titre"], 12))}
     return [articles[i] for i in sorted(ids, key=lambda i: ordre.get(i, 99))[:5]]
@@ -82,15 +112,32 @@ def rediger(sujet, sources, avec_llm, brouillon="", remarques=()):
     if brouillon:
         yield brouillon
         return
-    # Sans LLM : la phrase la plus centrale de chaque source (mots les plus partagés avec les autres)
-    phrases = [(p, i) for i, s in enumerate(sources, 1) for p in _sentences(f"{s['summary']} {s['content'] or ''}")]
-    sacs = [_words(p) for p, _ in phrases]
-    notes = np.array([sum(len(a & b) / (len(a | b) or 1) for b in sacs) for a in sacs])
-    choisies = {}
-    for k in np.argsort(-notes):
-        choisies.setdefault(phrases[k][1], int(k))
-    for i in sorted(choisies)[:4]:
-        yield f"{phrases[choisies[i]][0]} [{i}] "
+    yield from _extraits(sujet, sources)
+
+
+def _extraits(sujet, sources, n=4):
+    """Sans LLM : les phrases les plus centrales (mots partagés avec les autres sources et avec le titre)."""
+    phrases = [(p, i, k) for i, s in enumerate(sources, 1) for k, p in enumerate(phrases_utiles(s))]
+    titre, sacs = _words(sujet), [_words(p) for p, _, _ in phrases]
+    notes = [sum(len(a & b) / (len(a | b) or 1) for b in sacs) / len(sacs) + len(a & titre) / (len(titre) or 1)
+             - 0.3 * bool(re.search(r"(?:\.\.\.|…)$", p)) for a, (p, _, _) in zip(sacs, phrases)]
+    ordre, choisies = sorted(range(len(phrases)), key=lambda x: -notes[x]), []
+    for par_source in (1, 2, 3):  # d'abord une phrase par journal, puis on complète
+        for x in ordre:
+            deja = [phrases[y][1] for y in choisies]
+            proche = any(len(sacs[x] & sacs[y]) > 0.6 * min(len(sacs[x]), len(sacs[y])) for y in choisies)
+            if len(choisies) < n and x not in choisies and deja.count(phrases[x][1]) < par_source and not proche:
+                choisies.append(x)
+    for x in sorted(choisies, key=lambda x: phrases[x][1:]):
+        yield f"{phrases[x][0]} [{phrases[x][1]}] "
+    # Certains journaux ne donnent que leur titre : on le cite, sans rien ajouter
+    cites = {phrases[x][1] for x in choisies}
+    for i, s in enumerate(sources, 1):
+        if len(choisies) < 3 and i not in cites and (s["title"] != sujet or not choisies):
+            morceau = max(re.split(r"[.!?…]+(?:\s+|$)|\s*[«»]\s*", s["title"]), key=len).strip()
+            if morceau:
+                choisies.append(None)
+                yield f"{s['source']} titre : « {morceau} ». [{i}] "
 
 
 def _citation_exacte(phrase, corpus):
@@ -109,7 +156,7 @@ def fidelite(texte, sources):
 
 def verifier(texte, sources, avec_llm):
     """Vérificateur : un verdict par phrase, avec la raison quand il refuse."""
-    morceaux = [m.strip() for m in re.findall(r".+?[.!?](?:\s*\[\d+\])*(?=\s|$)|.+$", texte.replace("\n", " ")) if m.strip()]
+    morceaux = [m.strip() for m in re.findall(r".+?[.!?…](?:\s*\[\d+\])*(?=\s|$)|.+$", texte.replace("\n", " ")) if m.strip()]
     corpus = [f"{s['title']}. {s['summary']} {s['content'] or ''}" for s in sources]
     raisons = {}
     if avec_llm:
@@ -160,16 +207,17 @@ def preparer_journal(n_sujets: int = 3):
     articles, avec_llm = {a["id"]: a for a in etat["articles"]}, llm.is_available()
     yield {"type": "debut", "mode": llm.nom() if avec_llm else None}
     sujets, journal = choisir_sujets(etat, n_sujets), []
-    yield {**dit("chef", f"J'ai lu {len(articles)} articles. Aujourd'hui, on couvre {len(sujets)} sujets."),
+    yield {**dit("chef", f"J'ai lu {pluriel(len(articles), 'article')}. Aujourd'hui, on couvre {pluriel(len(sujets), 'sujet')}."),
            "ids": [i for e in sujets for i in e["articles"]]}
 
-    for evenement in sujets:
+    for numero, evenement in enumerate(sujets, 1):
         titre = evenement["titre"]
-        yield {"type": "sujet", "titre": titre, "categorie": evenement["categorie"], "ids": evenement["articles"]}
+        yield {"type": "sujet", "titre": titre, "categorie": evenement["categorie"], "ids": evenement["articles"],
+               "numero": numero, "total": len(sujets)}
         yield dit("chef", f"Reporter, enquête sur ce sujet : « {titre} ».")
         sources = yield from enqueter(evenement, articles, avec_llm)
         journaux = sorted({s["source"] for s in sources})
-        yield {**dit("reporter", f"Je retiens {len(sources)} articles de {len(journaux)} journaux."),
+        yield {**dit("reporter", f"Je retiens {pluriel(len(sources), 'article')} de {pluriel(len(journaux), 'journal')}."),
                "ids": [s["id"] for s in sources]}
 
         texte, remarques, tours = "", [], 0
@@ -194,10 +242,10 @@ def preparer_journal(n_sujets: int = 3):
             refus = [p for p in phrases if not p["ok"]]
             yield {"type": "verdict", "phrases": phrases}
             if not refus:
-                yield dit("verificateur", f"{len(phrases)} phrases contrôlées, tout est dans les sources.")
+                yield dit("verificateur", f"{pluriel(len(phrases), 'phrase')} contrôlée{'s' * (len(phrases) > 1)}, tout est dans les sources.")
                 break
             if tours == CORRECTIONS_MAX:
-                yield dit("verificateur", f"Il reste {len(refus)} phrase{'s' * (len(refus) > 1)} sans preuve.")
+                yield dit("verificateur", f"Il reste {pluriel(len(refus), 'phrase')} sans preuve.")
                 phrases = [p for p in phrases if p["ok"]]
                 texte = " ".join(p["texte"] for p in phrases)
                 yield dit("chef", "On retire ce qui n'est pas prouvé.")
@@ -217,7 +265,7 @@ def preparer_journal(n_sujets: int = 3):
         journal.append(article)
         yield dit("chef", "Validé. On publie.")
         yield {"type": "publie", "article": article}
-    yield {"type": "journal", "date": date.today().isoformat(), "articles": journal,
+    yield {"type": "journal", "date": date.today().isoformat(), "articles": journal, "mode": llm.nom() if avec_llm else None,
            "audio": script_audio(journal, avec_llm)}
 
 
@@ -238,8 +286,8 @@ def script_audio(journal, avec_llm):
         except (llm.LLMError, KeyError, TypeError, ValueError) as e:
             print(f"[audio] {e}")
     lignes = [{"voix": 0, "texte": "Bonjour et bienvenue dans votre journal."},
-              {"voix": 1, "texte": f"Au programme : {len(propre)} sujets."}]
+              {"voix": 1, "texte": f"Au programme : {pluriel(len(propre), 'sujet')}."}]
     for i, a in enumerate(propre):
-        lignes.append({"voix": i % 2, "texte": f"{a['titre']}."})
-        lignes += [{"voix": (i + 1 + k) % 2, "texte": p} for k, p in enumerate(re.split(r"(?<=[.!?])\s+", a["texte"]))]
+        lignes.append({"voix": i % 2, "texte": re.sub(r"[ .]*$", "", a["titre"]) + "."})
+        lignes += [{"voix": (i + 1 + k) % 2, "texte": p} for k, p in enumerate(re.split(r"(?<=[.!?…])\s+", a["texte"]))]
     return lignes + [{"voix": 0, "texte": "C'est la fin de ce journal. Merci de votre écoute."}]

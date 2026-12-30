@@ -226,3 +226,61 @@ def test_faute_de_frappe():
                       "source": "A", "link": "https://journal.fr/m", "published": "", "day": "2026-12-20", "topic": "Mbapé",
                       "category": "Sport", "sentiment": "neutre", "sentiment_score": 0.0}])
     assert "Mbappé" in rag.chercher("Mbapé", 3, sujet="Mbapé")[0]["title"]
+
+
+def _article(titre, lien, resume=""):
+    return {"title": titre, "summary": resume, "content": "", "source": "Le Journal", "link": lien, "published": "",
+            "day": "2026-12-20", "topic": "essai", "category": "Culture", "sentiment": "neutre", "sentiment_score": 0.0}
+
+
+def test_collectes_successives(monkeypatch):
+    """Chaque collecte s'ajoute aux précédentes, et le bilan dit exactement ce qui est nouveau."""
+    lot = {"a": 3, "b": 2}
+    monkeypatch.setattr(pipeline.collector, "collect", lambda sujet, **k: [
+        _article(f"Sujet {sujet} numéro {i}", f"https://journal.fr/{sujet}{i}") for i in range(lot[sujet])])
+    avant = len([a for a in memoire.articles() if "example.com" not in a["link"]])
+    bilans = [list(pipeline.collecter(s))[-1] for s in ("a", "b", "a")]
+    assert [b["nouveaux"] for b in bilans] == [3, 2, 0]
+    assert [b["total"] for b in bilans] == [avant + 3, avant + 5, avant + 5]
+    assert [len(b["ids"]) for b in bilans] == [3, 2, 3]  # rien de nouveau : on montre ceux déjà là
+    with pytest.raises(RuntimeError):
+        list(pipeline.collecter("", demo=True))  # pas d'exemples fictifs au milieu des vrais
+
+
+def test_journal_avec_des_titres_seuls():
+    """Des sources réduites à leur titre donnent quand même un article cité, jamais une feuille vide."""
+    sources = [{**_article("Un polybag LEGO arrive : que contient-il ? Réponse", "https://j.fr/1"), "id": 1}]
+    texte = "".join(agents.rediger("LEGO", sources, False)).strip()
+    assert "Un polybag LEGO arrive" in texte and texte.endswith("[1]")
+    assert all(p["ok"] for p in list(agents.verifier(texte, sources, False))[-1]["phrases"])
+    parasite = {**sources[0], "summary": "Pour sauvegarder un article vous devez être connecté à votre compte."}
+    assert "connecté" not in "".join(agents.rediger("LEGO", [parasite], False))
+
+
+def test_rapport_pdf():
+    from serveur import app
+    journal = {"date": "2026-12-30", "mode": None, "articles": [{
+        "titre": "L'économie « circulaire » décolle… à 100 €", "categorie": "Économie", "texte": "Un œuf coûte 1 €. [1]",
+        "corrections": 1, "fidelite": 1.0, "sources": [
+            {"id": 1, "title": "المغرب", "source": "日本", "link": "https://j.fr/1", "day": "2026-12-20"}]}]}
+    r = TestClient(app).post("/api/pdf", json=journal)
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and len(r.content) > 5000
+
+
+def test_site_qui_ne_repond_jamais_jusqu_au_bout(monkeypatch):
+    """Un site qui envoie sa page au compte-gouttes ne bloque pas la collecte."""
+    import time
+
+    monkeypatch.setattr(collector, "texte_complet", lambda a: time.sleep(3) or "tard" if "lent" in a["link"] else "Texte lu.")
+    messages, articles = [], [_article("A", "https://j.fr/a"), _article("B", "https://j.fr/lent")]
+    debut = time.monotonic()
+    collector._lire_textes(articles, 0.5, messages.append)
+    assert time.monotonic() - debut < 1.5 and [a["content"] for a in articles] == ["Texte lu.", ""]
+    assert "trop lents" in messages[-1]
+
+
+def test_exemples_melanges_nettoyes():
+    """Une mémoire où des exemples fictifs côtoient de vrais articles est réparée au chargement."""
+    memoire.ajouter([{**_article("Faux", "https://example.com/faux")}, _article("Vrai", "https://journal.fr/vrai")])
+    pipeline._cache = None
+    assert not [a for a in pipeline.etat()["articles"] if "example.com" in a["link"]]

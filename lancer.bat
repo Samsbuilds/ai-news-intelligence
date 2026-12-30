@@ -9,8 +9,9 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist venv\pret.txt (
-  echo Premiere installation, quelques minutes...
+fc /b requirements.txt venv\pret.txt >nul 2>nul
+if errorlevel 1 (
+  echo Installation, quelques minutes...
   %PY% -m venv venv
   venv\Scripts\python -m pip install -r requirements.txt
   if errorlevel 1 (
@@ -18,7 +19,7 @@ if not exist venv\pret.txt (
     pause
     exit /b 1
   )
-  echo ok> venv\pret.txt
+  copy /y requirements.txt venv\pret.txt >nul
 )
 venv\Scripts\python serveur.py
 pause

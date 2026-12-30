@@ -177,7 +177,7 @@ export class Galaxie {
       this.nebuleuses.push({ m, idx });
 
       const b = document.createElement('button');
-      b.textContent = e.titre;
+      b.textContent = e.titre.length > 72 ? `${e.titre.slice(0, 70).replace(/\s+\S*$/, '')}…` : e.titre;
       b.tabIndex = -1;
       b.onclick = () => this.auClicEvenement(e);
       this.calque.append(b);
@@ -319,7 +319,7 @@ export class Galaxie {
   // Titres des événements : les plus proches d'abord, sans chevauchement
   _etiquettes(age, force) {
     const l = this.canvas.clientWidth, h = this.canvas.clientHeight, v = new THREE.Vector3(), pris = [];
-    const large = l > 820 ? 200 : 140, liste = [];
+    const bas = l > 820 ? 185 : 215, liste = [];
     for (const n of this.nebuleuses) {
       const f = Math.max(...n.idx.map(i => Math.min(force.getX(i), 1)));
       n.m.material.opacity = 0.5 * f * f * Math.min(age / 3, 1);
@@ -328,10 +328,12 @@ export class Galaxie {
     }
     liste.sort((a, b) => a.z - b.z);
     for (const e of liste) {
-      const libre = e.z < 1 && e.f > 0.6 && age > 2.4 && e.y > 90 && e.y < h - (l > 820 ? 210 : 280) && e.x > 40 && e.x < l - 40
-        && !(l > 820 && e.x < 290 && e.y > h / 2 - 150 && e.y < h / 2 + 150)
-        && !pris.some(p => Math.abs(p.x - e.x) < large && Math.abs(p.y - e.y) < 62);
-      if (libre) pris.push(e);
+      e.b.haut ||= e.b.offsetHeight; // place réelle du titre à l'écran
+      const w = e.b.offsetWidth, g = e.x - w / 2, y = e.y + 14, d = g + w, f = y + (e.b.haut || 80);
+      const libre = e.z < 1 && e.f > 0.6 && age > 2.4 && y > 100 && f < h - bas && g > 8 && d < l - 8
+        && !(l > 820 && g < 230) // les filtres, à gauche
+        && !pris.some(p => g < p.d + 14 && d > p.g - 14 && y < p.f + 10 && f > p.y - 10);
+      if (libre) pris.push({ g, d, y, f });
       e.b.style.opacity = libre ? 1 : 0;
       e.b.style.pointerEvents = libre ? 'auto' : 'none';
       e.b.style.transform = `translate(${e.x.toFixed(1)}px,${e.y.toFixed(1)}px)`;

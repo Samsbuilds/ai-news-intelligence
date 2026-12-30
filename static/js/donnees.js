@@ -48,6 +48,12 @@ async function* flux(url) {
 
 export const collecter = (sujet, exemple) => flux(`api/collecte?sujet=${encodeURIComponent(sujet)}&demo=${exemple}`);
 export const demander = q => (demo ? demanderEnLigne(q) : flux(`api/question?q=${encodeURIComponent(q)}`));
+/** Le journal en PDF, fabriqué par le serveur (src/rapport.py). */
+export async function pdf(journal) {
+  const r = await fetch('api/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(journal) });
+  if (!r.ok) throw new Error(`Erreur du serveur (${r.status})`);
+  return r.blob();
+}
 export const rediger = () => (demo ? redigerEnLigne() : flux('api/redaction'));
 
 async function* redigerEnLigne() {

@@ -47,7 +47,7 @@ def _indexer(db, articles: list[dict]):
     """Calcule et range les vecteurs. Le passage 0 (titre + chapeau) représente l'article."""
     lignes = []
     for a in articles:
-        textes = [article_text(a)] + decouper(a.get("content") or "")
+        textes = [article_text(a)] + decouper(a.get("content") or "")[:7]  # le début suffit, et la collecte reste rapide
         lignes += [(a["id"], rang, t) for rang, t in enumerate(textes)]
     if not lignes:
         return
