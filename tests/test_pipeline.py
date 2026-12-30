@@ -293,7 +293,7 @@ def test_site_qui_ne_repond_jamais_jusqu_au_bout(monkeypatch):
 def test_exemples_melanges_nettoyes():
     """Une mémoire où des exemples fictifs côtoient de vrais articles est réparée au chargement."""
     memoire.ajouter([{**_article("Faux", "https://example.com/faux")}, _article("Vrai", "https://journal.fr/vrai")])
-    pipeline._cache = None
+    pipeline.oublier_le_calcul()
     assert not [a for a in pipeline.etat()["articles"] if "example.com" in a["link"]]
 
 
@@ -468,3 +468,32 @@ def test_mise_en_forme_des_petits_modeles():
     phrases = list(agents.verifier("Le volcan projette de la lave à 200 mètres. [1] Le volcan projette de la lave à 900 mètres. [1] "
                                    "Le volcan projette de la lave comme la tour Eiffel. [1]", [source], False, redige=True))[-1]["phrases"]
     assert [p["ok"] for p in phrases] == [True, False, False]
+
+
+def test_recherche_pendant_le_calcul_de_la_galaxie(monkeypatch):
+    """La page charge pendant qu'une recherche ajoute des articles : la galaxie doit les contenir, sinon les réponses échouent."""
+    monkeypatch.setattr(config, "DB_FILE", os.path.join(tempfile.mkdtemp(), "course.db"))
+    pipeline.oublier_le_calcul()
+
+    def lot(sujet):
+        return [{"title": f"{sujet} : nouvelle {i}", "summary": f"Les amateurs de {sujet} suivent la nouvelle {i}.", "content": "", "source": f"J{i}",
+                 "link": f"https://journal.fr/{sujet}/{i}", "published": "2026-12-28", "day": "2026-12-28", "topic": sujet} for i in range(4)]
+
+    monkeypatch.setattr(collector, "collect", lambda sujet, **k: lot(sujet))
+    monkeypatch.setattr(llm, "is_available", lambda: False)
+    list(pipeline.collecter("Pizza", rapide=True))
+    positions, recherches = pipeline.carte.positions, ["Tennis"]
+
+    def positions_lentes(v):
+        if recherches:
+            list(pipeline.collecter(recherches.pop(), rapide=True))
+        return positions(v)
+
+    monkeypatch.setattr(pipeline.carte, "positions", positions_lentes)
+    try:
+        pipeline.etat()
+        carte = {a["id"] for a in pipeline.etat()["articles"]}
+        sources = next(rag.repondre("Quelles nouvelles du Tennis ?"))["sources"]
+        assert sources and {s["id"] for s in sources} <= carte and len(carte) == 8
+    finally:
+        pipeline.oublier_le_calcul()

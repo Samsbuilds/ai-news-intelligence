@@ -11,14 +11,14 @@ import config
 from src import carte, classifier, clustering, collector, embeddings, llm, memoire, rag, sentiment, summarizer
 
 _verrou = threading.Lock()
-_cache = None
+_memoire = object()  # change à chaque modification de la mémoire
+_cache = (None, None)  # la mémoire au début du calcul, et son résultat
 
 
 def collecter(sujet: str, demo: bool = False, rapide: bool = False):
     """Générateur : annonce chaque étape (affichée en direct dans l'interface), puis un bilan (dict).
 
     rapide : pour répondre à une question. Moins d'articles, et des règles simples au lieu du LLM."""
-    global _cache
     yield "Lecture des flux de presse" if not demo else "Chargement de l'édition de démonstration"
     avant = {a["link"]: a["id"] for a in memoire.articles()}
     if demo and any("example.com" not in lien for lien in avant):
@@ -40,7 +40,7 @@ def collecter(sujet: str, demo: bool = False, rapide: bool = False):
     if not demo:
         memoire.oublier_les_exemples()
     nouveaux = memoire.ajouter(articles)
-    _cache = None
+    oublier_le_calcul()
     yield f"{nouveaux} nouveau{'x' * (nouveaux > 1)} article{'s' * (nouveaux > 1)} en mémoire"
     liens, apres = {a["link"] for a in articles}, memoire.articles()
     yield {"type": "bilan", "sujet": sujet, "nouveaux": nouveaux, "total": len(apres),
@@ -49,7 +49,6 @@ def collecter(sujet: str, demo: bool = False, rapide: bool = False):
 
 def enrichir(sujet: str, titres: list[str]) -> int:
     """Pour chaque actualité, cherche ce que d'autres journaux en disent. Garde seulement les articles vraiment proches."""
-    global _cache
     connus = {a["link"] for a in memoire.articles()}
 
     def chercher(titre):
@@ -71,7 +70,7 @@ def enrichir(sujet: str, titres: list[str]) -> int:
         classifier.classify(articles, False)
         sentiment.analyze(articles, False)
         memoire.ajouter(articles)
-        _cache = None
+        oublier_le_calcul()
     return len(articles)
 
 
@@ -95,17 +94,18 @@ def _en_direct(sujet, **options):
 
 
 def oublier_le_calcul():
-    global _cache
-    _cache = None
+    global _memoire
+    _memoire = object()
 
 
 def etat() -> dict:
     """Tout ce dont la galaxie a besoin : articles, positions, événements."""
     global _cache
     with _verrou:
-        if _cache is None:
-            _cache = _calculer()
-        return {**_cache, "llm": llm.nom() if llm.is_available() else None}
+        while _cache[0] is not _memoire:  # vrai aussi si des articles arrivent pendant le calcul : on recommence
+            avant = _memoire
+            _cache = (avant, _calculer())
+        return {**_cache[1], "llm": llm.nom() if llm.is_available() else None}
 
 
 def _calculer() -> dict:
