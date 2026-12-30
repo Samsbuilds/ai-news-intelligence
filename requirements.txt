@@ -1,11 +1,15 @@
-streamlit
+fastapi
+uvicorn
 feedparser
 requests
 python-dotenv
 numpy
-pandas
 scikit-learn
-sentence-transformers
-# Optionnels (seulement si tu utilises une clé API) :
+fastembed
+trafilatura
+# Optionnels (seulement avec une clé API) :
 # openai
 # anthropic
+# Pour lancer les tests :
+# pytest
+# httpx

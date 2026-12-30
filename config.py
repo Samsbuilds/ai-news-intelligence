@@ -1,8 +1,9 @@
-"""Configuration centrale du projet (lue depuis le fichier .env)."""
+"""Configuration centrale du projet (lue depuis le fichier .env s'il existe)."""
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+BASE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE, ".env"))
 
 # Fournisseur du LLM : "ollama" (gratuit, local), "openai", "anthropic" ou "none" (sans LLM)
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()
@@ -16,15 +17,25 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
 
-# Modèle d'embeddings (multilingue, marche en français)
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "paraphrase-multilingual-MiniLM-L12-v2")
+# Modèle d'embeddings multilingue (Transformer, 384 dimensions). "hachage" = repli sans modèle.
+EMBEDDING_MODEL = os.getenv(
+    "EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
-# Catégories pour la classification
 CATEGORIES = ["Technologie", "Économie", "Politique", "Science", "Société", "Culture", "Sport"]
 
-# Seuil de similarité cosinus pour dire que deux articles parlent du même événement
+# Similarité cosinus minimale pour dire que deux articles parlent du même événement
 SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.55"))
 
 MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "30"))
-REPORTS_DIR = os.path.join(os.path.dirname(__file__), "reports")
-SAMPLE_FILE = os.path.join(os.path.dirname(__file__), "data", "sample_articles.json")
+PORT = int(os.getenv("PORT", "8000"))
+
+# Flux généraux ajoutés à la recherche (seuls les articles du sujet sont gardés)
+FLUX = [u for u in os.getenv("FLUX", ",".join([
+    "https://www.francetvinfo.fr/titres.rss",
+    "https://www.lemonde.fr/rss/une.xml",
+    "https://www.20minutes.fr/feeds/rss-une.xml",
+])).split(",") if u]
+
+DB_FILE = os.getenv("DB_FILE", os.path.join(BASE, "data", "memoire.db"))
+SAMPLE_FILE = os.path.join(BASE, "data", "sample_articles.json")
+STATIC_DIR = os.path.join(BASE, "static")

@@ -1,71 +1,112 @@
-"""Étape 1 : collecte des actualités via des flux RSS."""
+"""Collecte des actualités (flux RSS) et du texte complet des articles."""
 import html
 import json
 import re
-from urllib.parse import quote
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
+from urllib.parse import parse_qs, quote, urlparse
 
 import feedparser
+import requests
+
 import config
 
-
-def clean_html(text: str) -> str:
-    text = re.sub(r"<[^>]+>", " ", text or "")
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+ENTETES = {"User-Agent": "Mozilla/5.0 (projet etudiant; lecture de flux RSS)"}
 
 
-def google_news_feed(topic: str, lang: str = "fr") -> str:
-    """URL du flux RSS Google News pour un sujet (regroupe beaucoup de journaux)."""
-    country = "FR" if lang == "fr" else "US"
-    return (f"https://news.google.com/rss/search?q={quote(topic)}"
-            f"&hl={lang}&gl={country}&ceid={country}:{lang}")
+def clean_html(texte: str) -> str:
+    texte = re.sub(r"<[^>]+>", " ", texte or "")
+    return re.sub(r"\s+", " ", html.unescape(texte)).strip()
+
+
+def _bing(sujet: str) -> str:
+    return f"https://www.bing.com/news/search?q={quote(sujet)}&format=rss&setlang=fr&cc=FR"
+
+
+def _google(sujet: str) -> str:
+    return f"https://news.google.com/rss/search?q={quote(sujet)}&hl=fr&gl=FR&ceid=FR:fr"
+
+
+def _lien_direct(lien: str) -> str:
+    """Bing enveloppe le lien du journal dans un paramètre `url` : on le récupère."""
+    return parse_qs(urlparse(lien).query).get("url", [lien])[0]
 
 
 def fetch_feed(url: str, limit: int = 30) -> list[dict]:
-    feed = feedparser.parse(url)
-    articles = []
-    for entry in feed.entries[:limit]:
-        source = entry.get("source", {}).get("title") or feed.feed.get("title", "Inconnu")
-        title = clean_html(entry.get("title", ""))
-        # Google News ajoute " - Nom du journal" à la fin du titre
-        if source and title.endswith(f" - {source}"):
-            title = title[: -len(source) - 3]
-        articles.append({
-            "title": title,
-            "summary": clean_html(entry.get("summary", "")),
-            "source": source,
-            "link": entry.get("link", ""),
-            "published": entry.get("published", ""),
-        })
-    return articles
+    if url.startswith("http"):
+        reponse = requests.get(url, headers=ENTETES, timeout=12)
+        reponse.raise_for_status()
+        feed = feedparser.parse(reponse.content)
+    else:
+        feed = feedparser.parse(url)
+    resultat = []
+    for e in feed.entries[:limit]:
+        source = e.get("source", {}).get("title") or e.get("news_source") or feed.feed.get("title", "Inconnu")
+        titre = clean_html(e.get("title", ""))
+        if titre.endswith(f" - {source}"):  # Google News ajoute le nom du journal au titre
+            titre = titre[: -len(source) - 3]
+        t = e.get("published_parsed")
+        jour = date(*t[:3]).isoformat() if t else date.today().isoformat()
+        resume = clean_html(e.get("summary", ""))
+        # Le « résumé » de Google News répète seulement le titre : on ne le garde pas
+        if resume.lower().startswith(titre.lower()):
+            resume = ""
+        resultat.append({"title": titre, "summary": resume, "content": "", "source": clean_html(source),
+                         "link": _lien_direct(e.get("link", "")), "published": e.get("published", ""),
+                         "day": jour})
+    return resultat
 
 
-def collect(topic: str, extra_feeds: list[str] | None = None, lang: str = "fr",
-            limit: int = config.MAX_ARTICLES) -> list[dict]:
-    """Récupère les articles du sujet (Google News + flux optionnels), sans doublons."""
-    articles = fetch_feed(google_news_feed(topic, lang), limit)
-    for url in extra_feeds or []:
-        # Pour un flux général (Le Monde, BBC...), on garde seulement les articles du sujet
-        words = [w.lower() for w in topic.split() if len(w) > 2]
-        for a in fetch_feed(url, limit):
-            text = (a["title"] + " " + a["summary"]).lower()
-            if any(w in text for w in words):
-                articles.append(a)
+def texte_complet(article: dict) -> str:
+    """Télécharge la page de l'article et garde seulement son texte (sans menus ni publicités)."""
+    if "news.google.com" in article["link"]:
+        return ""  # Google cache le vrai lien : on garde seulement le titre
+    try:
+        import trafilatura
+        page = requests.get(article["link"], headers=ENTETES, timeout=10)
+        page.raise_for_status()
+        return (trafilatura.extract(page.content, include_comments=False) or "")[:12000]
+    except Exception:
+        return ""
 
-    seen, unique = set(), []
-    for a in articles:
-        key = a["title"].lower()
-        if a["title"] and key not in seen:
-            seen.add(key)
-            unique.append(a)
-    for i, a in enumerate(unique[:limit]):
-        a["id"] = i
-    return unique[:limit]
+
+def collect(sujet: str, limit: int = config.MAX_ARTICLES, log=print) -> list[dict]:
+    """Articles du sujet, sans doublons, avec leur texte complet quand il est accessible."""
+    mots = [m.lower() for m in sujet.split() if len(m) > 2]
+    trouves, en_panne = [], 0
+    flux = [(_bing(sujet), False), (_google(sujet), False)] + [(u, True) for u in config.FLUX]
+    for url, filtrer in flux:
+        try:
+            lot = fetch_feed(url, limit)
+        except Exception:
+            en_panne += 1
+            log(f"Flux inaccessible : {urlparse(url).netloc}")
+            continue
+        if filtrer:
+            lot = [a for a in lot if any(m in f"{a['title']} {a['summary']}".lower() for m in mots)]
+        trouves += lot
+    if en_panne == len(flux):
+        raise RuntimeError("Aucun flux n'est accessible. Vérifie ta connexion Internet.")
+    vus, uniques = set(), []
+    for a in trouves:
+        cle = re.sub(r"\W+", "", a["title"].lower())
+        if cle and a["link"] and cle not in vus:
+            vus.add(cle)
+            uniques.append({**a, "topic": sujet})
+    uniques = uniques[:limit]
+    with ThreadPoolExecutor(8) as pool:
+        for a, texte in zip(uniques, pool.map(texte_complet, uniques)):
+            a["content"] = texte
+            if not a["summary"]:
+                a["summary"] = " ".join(re.split(r"(?<=[.!?])\s+", texte)[:2])[:400]
+    return uniques
 
 
 def load_sample() -> list[dict]:
-    """Articles d'exemple (fictifs) pour tester le projet sans Internet."""
+    """Articles d'exemple (fictifs) pour la démonstration sans Internet."""
     with open(config.SAMPLE_FILE, encoding="utf-8") as f:
-        articles = json.load(f)
-    for i, a in enumerate(articles):
-        a["id"] = i
-    return articles
+        return [{**a, "day": a["published"], "topic": "démonstration"} for a in json.load(f)]
+
+
+def jour_lisible(iso: str) -> str:
+    return datetime.fromisoformat(iso).strftime("%d/%m/%Y")

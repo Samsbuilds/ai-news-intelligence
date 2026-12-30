@@ -2,17 +2,22 @@
 import re
 import config
 from src import llm
-from src.embeddings import article_text
+from src.embeddings import article_text  # titre + chapeau
 
 # Mots-clés utilisés seulement en mode sans LLM (repli simple)
 KEYWORDS = {
-    "Technologie": ["ia", "intelligence artificielle", "logiciel", "numérique", "puce", "robot", "tech", "modèle", "données", "cyber"],
-    "Économie": ["euros", "dollars", "marché", "bourse", "entreprise", "croissance", "investissement", "prix", "milliards", "emploi"],
-    "Politique": ["gouvernement", "ministre", "loi", "élection", "parlement", "président", "régulation", "commission", "règlement"],
-    "Science": ["chercheurs", "étude", "recherche", "scientifique", "université", "découverte", "laboratoire"],
-    "Société": ["éducation", "école", "santé", "travail", "citoyens", "sondage", "salariés"],
-    "Culture": ["film", "musique", "livre", "art", "artistes", "festival"],
-    "Sport": ["match", "football", "jeux olympiques", "équipe", "championnat"],
+    "Technologie": ["logiciel", "numérique", "robots?", "cyber\\w*", "pirates?", "e-mails?", "ordinateurs?",
+                    "algorithmes?", "modèles? de langage", "paramètres", "smartphones?"],
+    "Économie": ["dollars", "marchés?", "bourse", "entreprises?", "croissance", "investiss\\w*", "levée de fonds",
+                 "emplois?", "ventes", "usines?", "fabricants", "production", "électricité", "énergie"],
+    "Politique": ["gouvernement", "ministres?", "lois?", "élections?", "parlement", "président", "régulation",
+                  "commission", "règlement", "élus", "bruxelles", "sanctions?"],
+    "Science": ["chercheurs", "étude", "scientifiques?", "universit\\w*", "découv\\w*", "laboratoire",
+                "télescope", "planète", "astronomes", "mathématiques", "cancer", "essai clinique", "médecins"],
+    "Société": ["éducation", "écoles?", "lycées?", "élèves", "santé", "citoyens", "salariés", "habitants",
+                "inondations?", "secours", "hôpita\\w*", "familles"],
+    "Culture": ["films?", "musique", "livres?", "romans?", "littéraires?", "artistes?", "festival", "écrivains?"],
+    "Sport": ["matchs?", "football", "jeux olympiques", "équipes?", "championnat", "supporters", "arbitrage"],
 }
 
 
@@ -29,10 +34,10 @@ def _classify_with_keywords(articles: list[dict]) -> list[str]:
     labels = []
     for a in articles:
         text = article_text(a).lower()
-        scores = {cat: sum(len(re.findall(rf"\b{re.escape(k)}\b", text)) for k in kws)
+        scores = {cat: sum(len(re.findall(rf"\b{k}\b", text)) for k in kws)
                   for cat, kws in KEYWORDS.items()}
         best = max(scores, key=scores.get)
-        labels.append(best if scores[best] > 0 else "Société")
+        labels.append(best if scores[best] > 0 else "Technologie" if re.search(r"\bia\b", text) else "Société")
     return labels
 
 

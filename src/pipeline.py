@@ -1,53 +1,71 @@
-"""Orchestration : enchaîne toutes les étapes du projet."""
+"""Orchestration : collecte, analyse, mise en mémoire, puis calcul de la galaxie."""
+import threading
 from collections import Counter
 
-import config
-from src import llm, collector, classifier, clustering, summarizer, sentiment, evaluation, report
+import numpy as np
+
+from src import carte, classifier, clustering, collector, embeddings, llm, memoire, sentiment, summarizer
+
+_verrou = threading.Lock()
+_cache = None
 
 
-def run(topic: str, offline: bool = False, max_clusters: int = 8, log=print) -> dict:
-    use_llm = llm.is_available()
-    log(f"LLM : {config.LLM_PROVIDER if use_llm else 'aucun (mode sans LLM)'}")
-
-    log("1/6 Collecte des articles...")
-    articles = collector.load_sample() if offline else collector.collect(topic)
+def collecter(sujet: str, demo: bool = False):
+    """Générateur : annonce chaque étape (affichée en direct dans l'interface)."""
+    global _cache
+    journal = []
+    yield "Lecture des flux de presse" if not demo else "Chargement de l'édition de démonstration"
+    articles = collector.load_sample() if demo else collector.collect(sujet, log=journal.append)
+    yield from journal
     if not articles:
-        raise RuntimeError("Aucun article trouvé (vérifie ta connexion ou le sujet).")
-    log(f"    {len(articles)} articles")
+        raise RuntimeError("Aucun article trouvé pour ce sujet.")
+    complets = sum(bool(a["content"]) for a in articles)
+    yield f"{len(articles)} articles trouvés, dont {complets} avec le texte complet"
+    for i, a in enumerate(articles):
+        a["id"] = i
+    avec_llm = llm.is_available()
+    yield "Classement par thème"
+    classifier.classify(articles, avec_llm)
+    yield "Mesure du ton de chaque article"
+    sentiment.analyze(articles, avec_llm)
+    yield "Calcul des vecteurs et mise en mémoire"
+    nouveaux = memoire.ajouter(articles)
+    _cache = None
+    yield f"{nouveaux} nouveaux articles en mémoire"
 
-    log("2/6 Classification...")
-    classifier.classify(articles, use_llm)
 
-    log("3/6 Analyse du sentiment...")
-    sentiment.analyze(articles, use_llm)
+def etat() -> dict:
+    """Tout ce dont la galaxie a besoin : articles, positions, événements."""
+    global _cache
+    with _verrou:
+        if _cache is None:
+            _cache = _calculer()
+        return {**_cache, "llm": llm.nom() if llm.is_available() else None}
 
-    log("4/6 Regroupement des articles similaires...")
-    clusters = clustering.cluster_articles(articles)
-    log(f"    {len(clusters)} groupes")
 
-    log("5/6 Résumés, divergences et évaluation...")
-    events = []
-    for cluster in clusters[:max_clusters]:
-        s = summarizer.summarize_cluster(cluster, use_llm)
-        events.append({
-            "title": s.get("title", cluster[0]["title"]),
-            "summary": s.get("summary", ""),
-            "category": Counter(a["category"] for a in cluster).most_common(1)[0][0],
-            "articles": cluster,
-            "divergences": summarizer.find_divergences(cluster, use_llm),
-            "evaluation": evaluation.evaluate_summary(s.get("summary", ""), cluster, use_llm),
-        })
+def _calculer() -> dict:
+    articles = memoire.articles()
+    base = {"embeddings": embeddings.nom(), "articles": [], "evenements": []}
+    if not articles:
+        return base
+    passages, vecteurs = memoire.passages()
+    tete = {p["article_id"]: v for p, v in zip(passages, vecteurs) if p["rang"] == 0}
+    v = np.stack([tete[a["id"]] for a in articles])
+    xyz, proches, groupes = carte.positions(v), carte.voisins(v), clustering.regrouper(v)
+    for i, a in enumerate(articles):
+        a["pos"] = [round(float(x), 2) for x in xyz[i]]
+        a["voisins"] = [[articles[j]["id"], s] for j, s in proches[i]]
+        a["groupe"] = groupes[i]
 
-    faith = [e["evaluation"].get("faithfulness_llm", e["evaluation"]["faithfulness_lexical"]) for e in events]
-    result = {
-        "topic": topic, "articles": articles, "events": events,
-        "sentiment_by_source": sentiment.by_source(articles),
-        "avg_faithfulness": round(sum(faith) / len(faith), 2) if faith else 0,
-        "llm": config.LLM_PROVIDER if use_llm else "aucun",
-    }
-
-    log("6/6 Rapport quotidien...")
-    result["report"] = report.build_report(result)
-    result["report_path"] = report.save_report(result["report"], topic)
-    log(f"    Rapport : {result['report_path']}")
-    return result
+    evenements = []
+    for g in set(groupes):
+        idx = [i for i, x in enumerate(groupes) if x == g]
+        membres = [articles[i] for i in idx]
+        # Titre de l'événement = article le plus central du groupe (médoïde)
+        central = membres[int(np.argmax((v[idx] @ v[idx].T).sum(axis=1)))]
+        evenements.append({
+            "id": g, "titre": central["title"], "articles": [m["id"] for m in membres],
+            "categorie": Counter(m["category"] for m in membres).most_common(1)[0][0],
+            "divergences": summarizer.find_divergences(membres, use_llm=False)})
+    evenements.sort(key=lambda e: -len(e["articles"]))
+    return {**base, "articles": articles, "evenements": evenements}

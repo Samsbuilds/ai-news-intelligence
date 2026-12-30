@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Galaxie des actualités</title>
+<meta name="claude:search" content="Galaxie 3D des actualités : chaque étoile est un article de presse, et les articles de sens proche se regroupent. On tourne autour, on touche une étoile pour lire l'article, on pose une question et les étoiles qui servent à répondre s'allument. Fond noir, étoiles colorées par thème, fiches façon coupure de journal.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<canvas id="ciel" aria-label="Galaxie 3D des articles"></canvas>
+<div id="etiquettes" aria-hidden="true"></div>
+
+<header>
+  <h1>AI News Intelligence</h1>
+  <p id="resume">Chargement de la galaxie</p>
+</header>
+
+<nav id="themes" aria-label="Filtrer par thème"></nav>
+
+<aside id="fiche" hidden aria-live="polite">
+  <button id="fermer" aria-label="Fermer la fiche">×</button>
+  <div id="contenu"></div>
+</aside>
+
+<footer>
+  <div id="suggestions"></div>
+  <form id="question">
+    <input id="q" autocomplete="off" placeholder="Pose une question à l'actualité" aria-label="Ta question">
+    <button>Demander</button>
+  </form>
+  <div id="jours" role="group" aria-label="Choisir un jour"></div>
+</footer>
+
+<dialog id="collecte">
+  <form method="dialog" id="formCollecte">
+    <h2>Nouvelle collecte</h2>
+    <p>Choisis un sujet. Les articles trouvés rejoignent la galaxie et y restent.</p>
+    <input id="sujet" value="intelligence artificielle" aria-label="Sujet">
+    <ol id="etapes"></ol>
+    <div>
+      <button type="submit" id="lancer">Lancer</button>
+      <button type="button" id="demo">Articles d'exemple</button>
+      <button type="button" id="annuler">Fermer</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
