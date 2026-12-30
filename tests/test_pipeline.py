@@ -324,6 +324,7 @@ def _faux_gemini(monkeypatch, repondre):
     monkeypatch.setattr(llm, "_pause", 0.0)
     monkeypatch.setattr(llm, "ATTENTE", 0)
     monkeypatch.setattr(llm, "alerte", "")
+    llm._ecartes.clear()
     return demandes
 
 
@@ -533,11 +534,13 @@ def test_pannes_de_gemini(monkeypatch, vrais_articles):
     monkeypatch.setattr(llm, "ATTENTE", 0)
     monkeypatch.setattr(llm, "_pause", 0.0)
     monkeypatch.setattr(llm, "alerte", "")
+    llm._ecartes.clear()
     rapide, leger = config.GEMINI_MODELS
 
     def essai(*pannes, fonction=llm.ask):
         plan[:], appels[:] = pannes, []
         llm._pause = 0.0
+        llm._ecartes.clear()
         try:
             return "".join(fonction("Question"))
         except llm.LLMError as e:
@@ -553,7 +556,7 @@ def test_pannes_de_gemini(monkeypatch, vrais_articles):
         assert "suivent" in essai(exc.ReadTimeout("Read timed out.")) and appels == [rapide, leger]
         assert "suivent" in essai(Reponse(200, [exc.ConnectionError("Read timed out.")])) and appels == [rapide, leger]
         assert "suivent" in essai(Reponse(200, [b'data: {"error": {"code": 503, "message": "overloaded"}}'])) and appels == [rapide, leger]
-        assert "suivent" in essai(Reponse(503), Reponse(503)) and appels == [rapide, leger, rapide]
+        assert "suivent" in essai(Reponse(503), Reponse(503)) and appels == [rapide, leger, llm.SECOURS[0]]
         assert "suivent" in essai(Reponse(200, [bon[0], exc.ChunkedEncodingError("coupé")])) and len(appels) == 2
         # Déjà affiché à l'écran : on ne recommence pas
         assert isinstance(essai(Reponse(200, [bon[0], exc.ChunkedEncodingError("coupé")]), fonction=llm.stream), llm.Coupure) and len(appels) == 1
@@ -566,5 +569,21 @@ def test_pannes_de_gemini(monkeypatch, vrais_articles):
             assert message in client.get("/api/ia").json()["alerte"]
         essai()
         assert client.get("/api/ia").json()["alerte"] == ""
+        # Un modèle muet est essayé en dernier pendant une demi-heure, et le site affiche le nom de celui qui écrit
+        essai(exc.ReadTimeout("Read timed out."))
+        appels.clear()
+        assert "suivent" in llm.ask("Encore") and appels == [leger] and llm.nom() == leger
+        llm._ecartes[rapide] = 0
+        assert llm.nom() == rapide
+        # Petites tâches : modèle rapide d'abord, et leur échec n'arrête ni l'écriture ni n'affiche d'alerte
+        plan[:], appels[:], llm.alerte = [Reponse(503)] * 4, [], ""
+        with pytest.raises(llm.LLMError):
+            llm.ask_json("Classe")
+        assert "lite" in appels[0] and "lite" in appels[1] and len(appels) == 4 and llm.is_available() and llm.alerte == ""
+        # Si l'IA écrit mais ne peut pas vérifier, une invention est quand même refusée
+        source = {"id": 1, "title": "Le volcan projette de la lave à 200 mètres", "summary": "Le volcan projette de la lave à 200 mètres.", "content": "", "source": "A"}
+        monkeypatch.setattr(llm, "ask_json", lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("lent")))
+        phrases = list(agents.verifier("Le volcan projette de la lave à 200 mètres. [1] Le volcan projette de la lave à 900 mètres. [1]", [source], True, redige=True))[-1]["phrases"]
+        assert [p["ok"] for p in phrases] == [True, False]
     finally:
         client.delete("/api/ia")

@@ -193,9 +193,10 @@ def verifier(texte, sources, avec_llm, sujet="", langue="fr", redige=False):
             raisons = {int(k): str(v) for k, v in r.items() if str(k).isdigit() and int(k) < len(morceaux) and v}
         except (llm.LLMError, AttributeError) as e:
             print(f"[vérificateur] {e}")
-    elif redige or langue != "fr":  # texte reformulé par un petit modèle : les mots changent, le sens et les chiffres non
+            avec_llm = False  # l'IA n'a pas pu contrôler : on compare avec les sources, sans jamais publier sans contrôle
+    if not avec_llm and (redige or langue != "fr"):  # texte reformulé : les mots changent, le sens et les chiffres non
         raisons = _verifier_par_le_sens(morceaux, sources, langue)
-    else:
+    elif not avec_llm:
         raisons = {i: "Je ne retrouve pas cette phrase dans les sources." for i, m in enumerate(morceaux)
                    if not (lexical_faithfulness(m, corpus) or _citation_exacte(m, corpus))}
     if sujet and not avec_llm:

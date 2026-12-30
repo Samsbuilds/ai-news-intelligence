@@ -42,7 +42,7 @@ Dans le site, clique sur « Brancher une IA ».
 
 1. **Gemini (conseillé, gratuit)** : crée une clé sur [Google AI Studio](https://aistudio.google.com/apikey)
    et colle-la dans le site. Elle reste sur ton ordinateur (`data/ia.json`, jamais envoyé sur GitHub).
-   Le gratuit a une limite par jour, et Google peut utiliser les textes envoyés pour améliorer ses produits.
+   Si un modèle Gemini est saturé, le site passe au suivant après 15 secondes. Le gratuit a une limite par jour, et Google peut utiliser les textes envoyés pour améliorer ses produits.
 2. **Ollama (sans Internet, plus lent)** : installe [Ollama](https://ollama.com/download), puis tape
    `ollama pull qwen2.5:3b` dans un terminal. Il est détecté tout seul et prend le relais si Gemini ne répond pas.
    Ce petit modèle ne sait pas écrire l'arabe correctement : l'arabe demande Gemini.
